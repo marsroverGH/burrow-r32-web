@@ -97,7 +97,9 @@ const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
 const E = { IDLE:0, MOVE:1, FALL:2, DIG:3, TRAPPED:4, CLIMB_OUT:5, DEAD:6 };
 const D = { EMPTY:0, BRICK:1, STONE:2, LADDER:3, BAR:4, GOLD:5, OPENING:6, HOLE:7, CLOSING:8 };
 const EV = { GOLD:1, DIG:2, TRAP:4, KILL:8, DEATH:16, CLEAR:32, REVEAL:64, LEVEL:128 };
-const LEVEL_NAMES = ['First Tunnel', 'Rope Valley', 'Deep Quarry'];
+/* engine/levels.c と同じ順番（4面目以降は tools/build_levels.py で生成） */
+const LEVEL_NAMES = ['First Tunnel', 'Rope Valley', 'Deep Quarry', 'Twin Shafts', 'Trap Floor',
+                     'Stone Maze', 'Rope Bridge', 'Gold Vault', 'Long Climb', 'Heart of the Mine'];
 
 /* =====================================================================
  * 状態
