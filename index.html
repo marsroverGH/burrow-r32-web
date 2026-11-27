@@ -55,6 +55,7 @@
     <button id="connect">R32 に接続</button>
     <select id="levelSel" title="ステージ"></select>
     <button id="newGame">はじめから</button>
+    <button id="mode" title="移動の操作方法">移動: おまかせ</button>
     <button id="sound">🔊</button>
     <span id="msg">未接続</span>
   </header>
@@ -89,7 +90,8 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_MOVE_MODE = 5;
+const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
 const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
 const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
 const E = { IDLE:0, MOVE:1, FALL:2, DIG:3, TRAPPED:4, CLIMB_OUT:5, DEAD:6 };
@@ -164,7 +166,7 @@ function onFrame(ev) {
       for (let i = 0; i < nEnt; i++, p += 4) {
         const f = v[p];
         ents.set(f & 7, { id: f & 7, kind: (f >> 3) & 1, facing: (f >> 4) & 1, carry: (f >> 5) & 1,
-                          px: v[p + 1], py: v[p + 2], state: v[p + 3] });
+                          resv: (f >> 6) & 3, px: v[p + 1], py: v[p + 2], state: v[p + 3] });
       }
       for (let k = 0; k < nTiles; k++, p += 3) tileQueue.push({ tick, idx: v[p] | (v[p + 1] << 8), t: v[p + 2] });
       if (frames.length && frames[frames.length - 1].tick === tick) frames[frames.length - 1].ents = ents;
@@ -339,6 +341,17 @@ function drawEntity(e, x, y, now) {
   }
   ctx.drawImage(spr, dx, dy);
   if (e.kind === 1 && e.carry) ctx.drawImage(SPRITES.nugget[0], dx + 4, dy - 4);
+  if (e.kind === 0 && e.resv && ((now / 250) | 0) % 2 === 0) drawReservation(e, dx + 6, dy - 3);
+}
+
+/* 予約の矢印（主人公の頭上で点滅） */
+function drawReservation(e, cx, by) {
+  ctx.fillStyle = '#f2b84b';
+  const tri = (pts) => { ctx.beginPath(); ctx.moveTo(...pts[0]); pts.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.fill(); };
+  if (e.resv === RESV.UP) tri([[cx, by - 4], [cx - 3, by], [cx + 3, by]]);
+  else if (e.resv === RESV.DOWN) tri([[cx, by], [cx - 3, by - 4], [cx + 3, by - 4]]);
+  else if (e.facing) tri([[cx + 3, by - 2], [cx - 1, by - 5], [cx - 1, by + 1]]);
+  else tri([[cx - 3, by - 2], [cx + 1, by - 5], [cx + 1, by + 1]]);
 }
 
 function render(now) {
@@ -520,6 +533,17 @@ function spacer(parent) { parent.appendChild(document.createElement('span')); }
 LEVEL_NAMES.forEach((n, i) => {
   const o = document.createElement('option'); o.value = i; o.textContent = `${i + 1}. ${n}`; $('levelSel').append(o);
 });
+/* 移動の操作方法: おまかせ（押した向きに進み続け、上下は次のはしごで曲がる予約）/ 押している間だけ */
+let autoMove = true;
+try { autoMove = localStorage.getItem('burrow.autoMove') !== '0'; } catch (e) { /* 保存できない環境では既定のまま */ }
+function showMode() { $('mode').textContent = autoMove ? '移動: おまかせ' : '移動: 押す間'; }
+$('mode').onclick = () => {
+  autoMove = !autoMove; showMode();
+  try { localStorage.setItem('burrow.autoMove', autoMove ? '1' : '0'); } catch (e) { /* 無視 */ }
+  sendCtrl(CTRL_MOVE_MODE, autoMove ? 1 : 0);
+};
+showMode();
+
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
 
@@ -545,6 +569,7 @@ $('connect').onclick = async () => {
     const frame = await svc.getCharacteristic(FRAME);
     frame.addEventListener('characteristicvaluechanged', onFrame);
     await frame.startNotifications();
+    await sendCtrl(CTRL_MOVE_MODE, autoMove ? 1 : 0);   /* 選んでいる操作方法を R32 に伝える */
     setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
   } catch (e) {
     setMsg('失敗: ' + e.message, 'ng');
