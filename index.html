@@ -37,6 +37,14 @@
              text-shadow:0 2px 0 #000; }
   #overlay small { font-size:13px; font-weight:500; color:var(--fg); }
   #overlay[hidden] { display:none; }
+  #demoBadge { position:absolute; left:8px; top:8px; display:flex; gap:8px; align-items:center;
+               background:rgba(10,11,15,.7); border:1px solid var(--acc); border-radius:6px; padding:3px 8px;
+               font-size:12px; line-height:1.4; pointer-events:none; }
+  #demoBadge b { color:var(--acc); letter-spacing:.15em; animation:blink 1s steps(2) infinite; }
+  #demoBadge[hidden] { display:none; }
+  #demo.on { background:var(--acc); color:#1a1a1a; }
+  @keyframes blink { 50% { opacity:.25; } }
+  @media (prefers-reduced-motion: reduce) { #demoBadge b { animation:none; } }
 
   .pad { display:grid; grid-template-columns:repeat(3, 58px); grid-template-rows:repeat(3, 58px); gap:4px; flex:none; }
   .pad button, .acts button { padding:0; font-size:20px; touch-action:none; }
@@ -55,6 +63,7 @@
     <button id="connect">R32 に接続</button>
     <select id="levelSel" title="ステージ"></select>
     <button id="newGame">はじめから</button>
+    <button id="demo" title="自動操縦のデモ">DEMO</button>
     <button id="mode" title="移動の操作方法">移動: おまかせ</button>
     <button id="sound">🔊</button>
     <span id="msg">未接続</span>
@@ -71,6 +80,7 @@
     <div id="boardwrap">
       <canvas id="board" width="448" height="256"></canvas>
       <div id="overlay">R32 に接続してください</div>
+      <div id="demoBadge" hidden><b>DEMO</b><span>どれかのボタンで戻る</span></div>
     </div>
     <div class="acts" id="actsR"></div>
   </div>
@@ -90,7 +100,7 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6;
 const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
 const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
 const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
@@ -106,7 +116,7 @@ const LEVEL_NAMES = ['First Tunnel', 'Rope Valley', 'Deep Quarry', 'Twin Shafts'
  * ===================================================================== */
 const st = {
   tiles: new Uint8Array(W * H), pending: new Uint8Array(W * H), pendingSnap: -1, partsSeen: 0,
-  synced: false, state: 0, level: 0, lives: 0, gold: 0, score: 0, paused: 0,
+  synced: false, state: 0, level: 0, lives: 0, gold: 0, score: 0, paused: 0, demo: 0,
   msgs: 0, snaps: 0, tilesDirty: true,
 };
 let inputChar = null, ctrlChar = null, buttons = 0, seq = 0;
@@ -181,6 +191,7 @@ function onFrame(ev) {
     case MSG_STATUS:
       st.state = v[1]; st.level = (v[2] << 24) >> 24; st.lives = v[3]; st.gold = v[4];
       st.score = (v[5] | (v[6] << 8) | (v[7] << 16) | (v[8] << 24)) >>> 0; st.paused = v[9];
+      st.demo = v.length > 10 ? v[10] : 0;
       updateHud();
       break;
   }
@@ -402,7 +413,7 @@ function render(now) {
 }
 
 function updateHud() {
-  $('hLevel').textContent = st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-';
+  $('hLevel').textContent = (st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-') + (st.demo ? '（デモ）' : '');
   $('hScore').textContent = st.score;
   $('hLives').textContent = st.lives;
   $('hGold').textContent = st.gold;
@@ -413,11 +424,14 @@ function updateOverlay(now) {
   let text = '';
   if (!inputChar) text = 'R32 に接続してください';
   else if (!st.synced) text = '盤面を受信中…';
+  else if (st.demo) text = '';
   else if (st.paused) text = 'PAUSE<br><small>どれかのボタンで再開</small>';
   else if (GS[st.state] === 'DEAD') text = 'MISS!';
   else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!';
   else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>';
   else if (GS[st.state] === 'WON') text = 'ALL CLEAR!<br><small>START で最初から</small>';
+  const showDemo = !!(inputChar && st.synced && st.demo);
+  if ($('demoBadge').hidden === showDemo) { $('demoBadge').hidden = !showDemo; $('demo').classList.toggle('on', showDemo); }
   if (text !== overlayText) {
     const ov = $('overlay'); ov.innerHTML = text; ov.hidden = !text; overlayText = text;
   }
@@ -546,6 +560,7 @@ $('mode').onclick = () => {
 };
 showMode();
 
+$('demo').onclick = () => { ensureAudio(); sendCtrl(CTRL_DEMO, st.demo ? 0 : 1); };
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
 
