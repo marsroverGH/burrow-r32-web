@@ -225,12 +225,29 @@ async function sendCtrl(cmd, arg = 0) {
 setInterval(() => { if (buttons) sendInput(); }, 100);  /* 押しっぱなし中は再送 */
 
 /* ===== ボタン ===== */
+/* 短いタップでも R32 の tick（50ms）に必ず乗るよう、最低この時間は押したことにする */
+const MIN_HOLD_MS = 150;
 function makeButton(parent, label, bit, cls) {
   const b = document.createElement('button');
   b.textContent = label;
   if (cls) b.className = cls;
-  const down = e => { e.preventDefault(); if (!(buttons & bit)) { buttons |= bit; b.classList.add('on'); sendInput(); } };
-  const up = e => { e.preventDefault(); if (buttons & bit) { buttons &= ~bit; b.classList.remove('on'); sendInput(); } };
+  let downAt = 0, releaseTimer = 0;
+  const release = () => { releaseTimer = 0; if (buttons & bit) { buttons &= ~bit; sendInput(); } };
+  const down = e => {
+    e.preventDefault();
+    b.classList.add('on');
+    if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = 0; }
+    downAt = performance.now();
+    if (!(buttons & bit)) { buttons |= bit; sendInput(); }
+  };
+  const up = e => {
+    e.preventDefault();
+    if (!b.classList.contains('on')) return;
+    b.classList.remove('on');
+    const held = performance.now() - downAt;
+    if (held >= MIN_HOLD_MS) release();
+    else releaseTimer = setTimeout(release, MIN_HOLD_MS - held);
+  };
   b.addEventListener('pointerdown', down);
   b.addEventListener('pointerup', up);
   b.addEventListener('pointercancel', up);
