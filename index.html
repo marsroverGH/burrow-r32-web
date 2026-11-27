@@ -90,7 +90,7 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_MOVE_MODE = 5;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5;
 const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
 const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
 const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
@@ -575,6 +575,22 @@ $('connect').onclick = async () => {
     setMsg('失敗: ' + e.message, 'ng');
   }
 };
+
+/*
+ * 画面を消す・アプリを切り替えると Bluefy の通信が止まるので、その前に一時停止を頼む。
+ * 押しっぱなしのボタンも離したことにする（戻ったときに勝手に動き出さないように）。
+ * 届かなかった場合も、R32 は送信が約1秒詰まると自分で一時停止する。
+ */
+function pauseForBackground() {
+  if (buttons) {
+    buttons = 0;
+    document.querySelectorAll('button.on').forEach(b => b.classList.remove('on'));
+    sendInput();
+  }
+  if (ctrlChar && st.synced && !st.paused) sendCtrl(CTRL_PAUSE, 1);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseForBackground(); });
+addEventListener('pagehide', pauseForBackground);
 
 /* デバッグ表示 */
 let lastMsgs = 0;
