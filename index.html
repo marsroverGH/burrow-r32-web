@@ -7,8 +7,7 @@
 <style>
   :root {
     --bg:#101218; --panel:#1a1d26; --fg:#e8e6df; --dim:#7d8291; --acc:#f2b84b;
-    --brick:#b8643c; --stone:#8a8f9c; --ladder:#7fd3e6; --bar:#d9c27a; --gold:#ffd23f;
-    --hole:#3a2a22; --player:#6ee08f; --enemy:#ff6b6b; --ok:#5fd18a; --ng:#ff6b6b;
+    --ok:#5fd18a; --ng:#ff6b6b;
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; }
@@ -29,18 +28,15 @@
   #msg.ok { color:var(--ok); } #msg.ng { color:var(--ng); }
 
   #stage { flex:1; min-height:0; display:flex; gap:8px; align-items:center; justify-content:center; }
-  #boardwrap { position:relative; flex:0 1 auto; }
-  #board { margin:0; font-family:ui-monospace, Menlo, monospace; line-height:1.1; background:#0a0b0f;
-           border:1px solid #262a35; border-radius:6px; padding:4px; white-space:pre; }
+  #boardwrap { position:relative; flex:none; line-height:0; }
+  #board { display:block; image-rendering:pixelated; image-rendering:crisp-edges;
+           border:1px solid #262a35; border-radius:6px; background:#0b0c11; }
   #overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-             text-align:center; font-weight:600; font-size:18px; color:var(--acc);
-             background:rgba(10,11,15,.55); border-radius:6px; pointer-events:none; }
+             text-align:center; font-weight:700; font-size:20px; line-height:1.4; color:var(--acc);
+             background:rgba(10,11,15,.55); border-radius:6px; pointer-events:none;
+             text-shadow:0 2px 0 #000; }
+  #overlay small { font-size:13px; font-weight:500; color:var(--fg); }
   #overlay[hidden] { display:none; }
-  .t1 { color:var(--brick); } .t2 { color:var(--stone); } .t3 { color:var(--ladder); }
-  .t4 { color:var(--bar); } .t5 { color:var(--gold); } .t6, .t8 { color:var(--brick); opacity:.5; }
-  .t7 { color:var(--hole); }
-  .p { color:var(--player); font-weight:700; } .e { color:var(--enemy); font-weight:700; }
-  .ec { color:var(--gold); background:#5a1c1c; font-weight:700; } .px { color:var(--ng); }
 
   .pad { display:grid; grid-template-columns:repeat(3, 58px); grid-template-rows:repeat(3, 58px); gap:4px; flex:none; }
   .pad button, .acts button { padding:0; font-size:20px; touch-action:none; }
@@ -49,14 +45,6 @@
   .acts .start { height:36px; border-radius:18px; grid-column:span 2; }
   button.on { background:var(--acc); color:#1a1a1a; }
   #controls { display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  #controls .slot { display:contents; }
-
-  /* 横向き: 十字キー | 盤面 | ボタン */
-  @media (orientation: landscape) {
-    #controls { display:contents; }
-    #stage { order:2; }
-    #stage .padL { order:1; } #boardwrap { order:2; } #stage .actsR { order:3; }
-  }
   #debug { color:var(--dim); font:11px ui-monospace, Menlo, monospace; }
 </style>
 </head>
@@ -67,6 +55,7 @@
     <button id="connect">R32 に接続</button>
     <select id="levelSel" title="ステージ"></select>
     <button id="newGame">はじめから</button>
+    <button id="sound">🔊</button>
     <span id="msg">未接続</span>
   </header>
   <div id="hud">
@@ -77,12 +66,12 @@
   </div>
 
   <div id="stage">
-    <div class="pad padL" id="padL"></div>
+    <div class="pad" id="padL"></div>
     <div id="boardwrap">
-      <pre id="board"></pre>
+      <canvas id="board" width="448" height="256"></canvas>
       <div id="overlay">R32 に接続してください</div>
     </div>
-    <div class="acts actsR" id="actsR"></div>
+    <div class="acts" id="actsR"></div>
   </div>
   <div id="controls"></div>
   <div id="debug"></div>
@@ -90,37 +79,63 @@
 
 <script>
 'use strict';
-/* ===== プロトコル（common/protocol.h と同じ） ===== */
+/* =====================================================================
+ * プロトコル（common/protocol.h と同じ）
+ * ===================================================================== */
 const SVC   = '10d5264c-9c84-4d7a-b9a2-e9eef675b7c3';
 const INPUT = 'a200b26b-e9a1-4b05-80ed-8764142ec6e4';
 const FRAME = '32c55572-5cfb-4330-8bd5-77a156e55f2a';
 const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
-const W = 28, H = 16, SUB = 4;
+const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_RESYNC = 4;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2;
 const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
 const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
-const E_DEAD = 6;
+const E = { IDLE:0, MOVE:1, FALL:2, DIG:3, TRAPPED:4, CLIMB_OUT:5, DEAD:6 };
+const D = { EMPTY:0, BRICK:1, STONE:2, LADDER:3, BAR:4, GOLD:5, OPENING:6, HOLE:7, CLOSING:8 };
+const EV = { GOLD:1, DIG:2, TRAP:4, KILL:8, DEATH:16, CLEAR:32, REVEAL:64, LEVEL:128 };
 const LEVEL_NAMES = ['First Tunnel', 'Rope Valley', 'Deep Quarry'];
 
-/* 表示タイル(enum dtile) → 文字とクラス */
-const TILE_CH = [' ', '▓', '█', 'H', '─', '$', '▒', '·', '░'];
-
-/* ===== 状態 ===== */
+/* =====================================================================
+ * 状態
+ * ===================================================================== */
 const st = {
   tiles: new Uint8Array(W * H), pending: new Uint8Array(W * H), pendingSnap: -1, partsSeen: 0,
-  synced: false, ents: [], state: 0, level: 0, lives: 0, gold: 0, score: 0, paused: 0,
-  tick: 0, msgs: 0, snaps: 0,
+  synced: false, state: 0, level: 0, lives: 0, gold: 0, score: 0, paused: 0,
+  msgs: 0, snaps: 0, tilesDirty: true,
 };
-let inputChar = null, ctrlChar = null, buttons = 0, seq = 0, dirty = true;
+let inputChar = null, ctrlChar = null, buttons = 0, seq = 0;
 
 const $ = id => document.getElementById(id);
 const setMsg = (m, cls = '') => { $('msg').textContent = m; $('msg').className = cls; };
 
-/* ===== 受信 ===== */
+/* =====================================================================
+ * 補間: 0.1 秒ごとに届くキャラ位置の間を埋めて 60fps で描く
+ *   受信したフレームを tick 付きでためておき、少し遅れた時刻（再生時刻）で前後を線形補間する。
+ *   マスの変化も tick 付きでため、再生時刻が追いついたら盤面に反映する（キャラと穴がずれない）。
+ * ===================================================================== */
+const INTERP_DELAY = 3;          /* 再生は最新から 3 tick（150ms）遅らせる */
+const TICK_MS = 50;
+const frames = [];               /* {tick, ents: Map(id -> ent)} */
+const tileQueue = [];            /* {tick, idx, t} */
+let extTick = null;              /* u16 の tick を伸ばした値 */
+let playTick = 0, lastNow = 0;
+
+function extendTick(t16) {
+  if (extTick === null) return (extTick = t16);
+  const d = (t16 - (extTick & 0xffff)) & 0xffff;
+  extTick += d < 32768 ? d : d - 65536;
+  return extTick;
+}
+function resetTimeline() { frames.length = 0; tileQueue.length = 0; extTick = null; }
+
+/* =====================================================================
+ * 受信
+ * ===================================================================== */
 function onFrame(ev) {
-  const v = new Uint8Array(ev.target.value.buffer, ev.target.value.byteOffset, ev.target.value.byteLength);
+  const dv = ev.target.value;
+  const v = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
   st.msgs++;
   switch (v[0]) {
     case MSG_LEVEL: {
@@ -134,62 +149,252 @@ function onFrame(ev) {
       }
       st.partsSeen |= 1 << part;
       if (st.partsSeen === (1 << nparts) - 1) {
-        st.tiles.set(st.pending); st.synced = true; st.snaps++;
+        st.tiles.set(st.pending); st.synced = true; st.snaps++; st.tilesDirty = true;
         st.level = (v[4] << 24) >> 24;
+        resetTimeline();   /* 盤面を置き換えたので、たまっている変化とキャラ履歴は捨てる */
       }
       break;
     }
     case MSG_FRAME: {
-      st.tick = v[1] | (v[2] << 8);
+      const tick = extendTick(v[1] | (v[2] << 8));
       st.state = v[3];
-      const nEnt = v[5], nTiles = v[6];
+      const events = v[4], nEnt = v[5], nTiles = v[6];
       let p = FRAME_HDR;
-      st.ents = [];
+      const ents = new Map();
       for (let i = 0; i < nEnt; i++, p += 4) {
         const f = v[p];
-        st.ents.push({ id: f & 7, kind: (f >> 3) & 1, facing: (f >> 4) & 1, carry: (f >> 5) & 1,
-                       px: v[p + 1], py: v[p + 2], state: v[p + 3] });
+        ents.set(f & 7, { id: f & 7, kind: (f >> 3) & 1, facing: (f >> 4) & 1, carry: (f >> 5) & 1,
+                          px: v[p + 1], py: v[p + 2], state: v[p + 3] });
       }
-      for (let k = 0; k < nTiles; k++, p += 3) st.tiles[v[p] | (v[p + 1] << 8)] = v[p + 2];
+      for (let k = 0; k < nTiles; k++, p += 3) tileQueue.push({ tick, idx: v[p] | (v[p + 1] << 8), t: v[p + 2] });
+      if (frames.length && frames[frames.length - 1].tick === tick) frames[frames.length - 1].ents = ents;
+      else frames.push({ tick, ents });
+      if (frames.length > 16) frames.shift();
+      if (frames.length === 1) playTick = tick - INTERP_DELAY;
+      if (events) playEvents(events);
       break;
     }
     case MSG_STATUS:
       st.state = v[1]; st.level = (v[2] << 24) >> 24; st.lives = v[3]; st.gold = v[4];
       st.score = (v[5] | (v[6] << 8) | (v[7] << 16) | (v[8] << 24)) >>> 0; st.paused = v[9];
+      updateHud();
       break;
   }
-  dirty = true;
 }
 
-/* ===== 描画（文字表示） ===== */
-const esc = c => c === '&' ? '&amp;' : c === '<' ? '&lt;' : c;
-function render() {
-  requestAnimationFrame(render);
-  if (!dirty) return;
-  dirty = false;
-  const cell = new Array(W * H);
-  for (let i = 0; i < W * H; i++) {
-    const t = st.tiles[i];
-    cell[i] = t ? `<span class="t${t}">${TILE_CH[t]}</span>` : ' ';
-  }
-  for (const e of st.ents) {
-    const x = Math.round(e.px / SUB), y = Math.round(e.py / SUB);
-    if (x < 0 || x >= W || y < 0 || y >= H) continue;
-    let html;
-    if (e.kind === 0) html = e.state === E_DEAD ? '<span class="px">x</span>' : '<span class="p">@</span>';
-    else html = e.carry ? `<span class="ec">${esc('&')}</span>` : `<span class="e">${esc('&')}</span>`;
-    cell[y * W + x] = html;
-  }
-  let out = '';
-  for (let y = 0; y < H; y++) out += cell.slice(y * W, y * W + W).join('') + (y < H - 1 ? '\n' : '');
-  $('board').innerHTML = out;
+/* =====================================================================
+ * ドット絵（このゲームのオリジナル）
+ *   キャラは 12x12。'.' は透明。右向きで描き、左向きは反転して使う。
+ * ===================================================================== */
+const PAL = {
+  o:'#f28c28', O:'#b85d12', y:'#fff3a0', s:'#f2c79a', k:'#16161c', b:'#3d7bd9', B:'#2a559c',
+  g:'#5b5f6b', w:'#ffffff', p:'#8e4fd6', P:'#5b2e96', r:'#e2445c', h:'#e6dccb', n:'#ffd23f',
+};
+const SPR = {
+  /* 坑夫（主人公） */
+  stand: [
+    '....oooo....', '...ooooooy..', '...OOOOOO...', '....sssks...', '....sssss...', '...bbbbbb...',
+    '..sbbbbbbs..', '...bbbbbb...', '...bb..bb...', '...BB..BB...', '...gg..gg...', '..ggg..ggg..'],
+  run1: [
+    '....oooo....', '...ooooooy..', '...OOOOOO...', '....sssks...', '....sssss...', '...bbbbbbs..',
+    '..sbbbbbb...', '...bbbbbb...', '..bbb..bbb..', '.bbB....Bbb.', '.gg......gg.', '............'],
+  run2: [
+    '....oooo....', '...ooooooy..', '...OOOOOO...', '....sssks...', '....sssss...', '...bbbbbb...',
+    '...bbbbbbs..', '..sbbbbbb...', '....bbbb....', '....BBBB....', '....gggg....', '...gg..gg...'],
+  climb1: [
+    '..s.oooo.s..', '..sooooooS..', '..sOOOOOOs..', '....ssss....', '...bbbbbb...', '...bbbbbb...',
+    '...bbbbbb...', '...bbbbbb...', '...bb..bb...', '...BB..BB...', '...gg..BB...', '.......gg...'],
+  dig: [
+    '............', '....oooo....', '...ooooooy..', '...OOOOOO...', '....sssks...', '...bbbbbbsss',
+    '..bbbbbbb.kk', '...bbbbbb..k', '...bb..bb...', '..BB....BB..', '.gg......gg.', '............'],
+  fall: [
+    '.s..oooo..s.', '.s.oooooo.s.', '..sOOOOOOs..', '....sssks...', '....sssss...', '...bbbbbb...',
+    '...bbbbbb...', '...bbbbbb...', '..bb....bb..', '.BB......BB.', '.gg......gg.', '............'],
+  /* 洞窟の小鬼（敵） */
+  gob1: [
+    '..h......h..', '..hh....hh..', '...pppppp...', '..pppppppp..', '..pewkppewk.', '..pppppppp..',
+    '..pprrrrpp..', '...pppppp...', '..PppppppP..', '..PP....PP..', '.PP......PP.', '.kk......kk.'],
+  gob2: [
+    '..h......h..', '..hh....hh..', '...pppppp...', '..pppppppp..', '..pewkppewk.', '..pppppppp..',
+    '..pprrrrpp..', '...pppppp...', '..PppppppP..', '...PP..PP...', '...PP..PP...', '...kk..kk...'],
+  gobClimb: [
+    'P.h......h.P', 'PPhh....hhPP', '.Ppppppppp P'.replace(' ', '.'), '..pppppppp..', '..pppppppp..',
+    '..pppppppp..', '..pppppppp..', '...pppppp...', '..PppppppP..', '..PP....PP..', '..PP....kk..', '..kk........'],
+  nugget: ['.nn.', 'nnnn', '.nn.'],
+};
+function makeSprite(rows, flip) {
+  const c = document.createElement('canvas');
+  c.width = rows[0].length; c.height = rows.length;
+  const g = c.getContext('2d');
+  rows.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === '.' || !PAL[ch]) return;
+    g.fillStyle = PAL[ch];
+    g.fillRect(flip ? c.width - 1 - x : x, y, 1, 1);
+  }));
+  return c;
+}
+const SPRITES = {};
+for (const [name, rows] of Object.entries(SPR)) SPRITES[name] = [makeSprite(rows, false), makeSprite(rows, true)];
 
+/* タイル（16x16）はコードで描く */
+function drawTile(g, t, x0, y0) {
+  const px = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x0 + x, y0 + y, w, h); };
+  const brick = (topOnly) => {
+    const rows = topOnly ? 1 : 2;
+    for (let r = 0; r < rows; r++) {
+      px(0, r * 8, 16, 8, '#b8643c');
+      px(0, r * 8, 16, 1, '#d98a5c');            /* 上の明るい縁 */
+      px(0, r * 8 + 7, 16, 1, '#5a2a18');        /* 目地 */
+      const off = r ? 4 : 0;
+      px((off + 7) % 16, r * 8, 1, 7, '#5a2a18');
+      px((off + 15) % 16, r * 8, 1, 7, '#5a2a18');
+    }
+  };
+  switch (t) {
+    case D.BRICK: brick(false); break;
+    case D.STONE:
+      px(0, 0, 16, 16, '#6d7280'); px(0, 0, 16, 2, '#9aa0ad'); px(0, 0, 2, 16, '#9aa0ad');
+      px(0, 14, 16, 2, '#474b55'); px(14, 0, 2, 16, '#474b55');
+      px(5, 5, 2, 1, '#565a66'); px(9, 9, 2, 1, '#565a66'); px(10, 4, 1, 1, '#8a8f9c'); break;
+    case D.LADDER:
+      px(2, 0, 2, 16, '#c9a46a'); px(12, 0, 2, 16, '#c9a46a');
+      for (let y = 2; y < 16; y += 4) px(4, y, 8, 2, '#e0c48c');
+      px(3, 0, 1, 16, '#8f6f3e'); px(13, 0, 1, 16, '#8f6f3e'); break;
+    case D.BAR:
+      px(0, 3, 16, 2, '#d9c27a'); px(0, 5, 16, 1, '#8f7a3a');
+      px(3, 2, 1, 4, '#b8a05c'); px(11, 2, 1, 4, '#b8a05c'); break;
+    case D.GOLD:
+      px(4, 11, 8, 4, '#d9a400'); px(5, 9, 6, 3, '#ffd23f'); px(6, 8, 4, 2, '#ffe680');
+      px(7, 8, 1, 1, '#fffbe0'); px(4, 14, 8, 1, '#8a6a00'); break;
+    case D.OPENING:
+      brick(false);
+      px(6, 2, 1, 5, '#2a1208'); px(7, 6, 2, 4, '#2a1208'); px(9, 9, 1, 5, '#2a1208');
+      px(4, 10, 3, 1, '#2a1208'); break;
+    case D.HOLE:
+      px(0, 0, 16, 16, '#1d120c'); px(0, 15, 16, 1, '#5a2a18'); px(0, 0, 1, 16, '#3a2014'); px(15, 0, 1, 16, '#3a2014'); break;
+    case D.CLOSING:
+      px(0, 0, 16, 8, '#1d120c');
+      px(0, 8, 16, 8, '#b8643c'); px(0, 8, 16, 1, '#d98a5c'); px(0, 15, 16, 1, '#5a2a18'); px(7, 8, 1, 7, '#5a2a18'); break;
+  }
+}
+
+/* =====================================================================
+ * 描画
+ * ===================================================================== */
+const canvas = $('board'), ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const tileLayer = document.createElement('canvas');
+tileLayer.width = W * TILE; tileLayer.height = H * TILE;
+const tctx = tileLayer.getContext('2d');
+
+function redrawTiles() {
+  /* 背景: 岩盤のうす暗いグラデーション */
+  const grad = tctx.createLinearGradient(0, 0, 0, H * TILE);
+  grad.addColorStop(0, '#141722'); grad.addColorStop(1, '#0b0c11');
+  tctx.fillStyle = grad; tctx.fillRect(0, 0, W * TILE, H * TILE);
+  tctx.fillStyle = 'rgba(255,255,255,0.025)';
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (((x * 7 + y * 13) % 11) === 0) tctx.fillRect(x * TILE + 7, y * TILE + 9, 1, 1);
+  for (let i = 0; i < W * H; i++) if (st.tiles[i]) drawTile(tctx, st.tiles[i], (i % W) * TILE, ((i / W) | 0) * TILE);
+  st.tilesDirty = false;
+}
+
+const lastPos = new Map();   /* id -> {x, y} 前回描いた位置（動きの向きの判定用） */
+
+function pose(e, x, y, moving) {
+  const cx = Math.round(x / TILE), cy = Math.round(y / TILE);
+  const under = (cx >= 0 && cx < W && cy >= 0 && cy < H) ? st.tiles[cy * W + cx] : 0;
+  const step = ((x + y) >> 3) & 1;   /* 半マス進むごとに足を入れ替える */
+  if (e.kind === 0) {
+    if (e.state === E.DIG) return 'dig';
+    if (e.state === E.FALL) return 'fall';
+    if (under === D.LADDER && (moving.v || !moving.h)) return 'climb1' + (step ? '' : 'f');
+    if (under === D.BAR && (y % TILE) === 0) return 'climb1' + (step ? '' : 'f');
+    if (moving.h) return step ? 'run1' : 'run2';
+    return 'stand';
+  }
+  if (e.state === E.CLIMB_OUT || (under === D.LADDER && moving.v)) return 'gobClimb' + (step ? '' : 'f');
+  if (e.state === E.TRAPPED) return 'gob1';
+  if (moving.h || moving.v) return step ? 'gob1' : 'gob2';
+  return 'gob1';
+}
+
+function drawEntity(e, x, y, now) {
+  /* 動いている向きを判定。少しの間止まっても歩きポーズを続ける（ちらつき防止） */
+  let rec = lastPos.get(e.id);
+  if (!rec) { rec = { x, y, h: false, v: false, tH: 0, tV: 0 }; lastPos.set(e.id, rec); }
+  if (Math.abs(x - rec.x) > 0.01) { rec.h = true; rec.tH = now; }
+  if (Math.abs(y - rec.y) > 0.01) { rec.v = true; rec.tV = now; }
+  if (now - rec.tH > 120) rec.h = false;
+  if (now - rec.tV > 120) rec.v = false;
+  rec.x = x; rec.y = y;
+  let name = pose(e, x, y, { h: rec.h, v: rec.v });
+
+  let flip = e.facing ? 0 : 1;
+  if (name.endsWith('f')) { name = name.slice(0, -1); flip = 1 - flip; }
+  const spr = SPRITES[name][flip];
+  let dx = Math.round(x) + 2, dy = Math.round(y) + TILE - spr.height;
+  if (e.state === E.TRAPPED) dx += ((now / 90) | 0) % 2 ? 1 : -1;   /* 穴の中でもがく */
+  if (e.kind === 0 && e.state === E.DEAD) {
+    if (((now / 100) | 0) % 2) return;                             /* ミス: 点滅 */
+  }
+  ctx.drawImage(spr, dx, dy);
+  if (e.kind === 1 && e.carry) ctx.drawImage(SPRITES.nugget[0], dx + 4, dy - 4);
+}
+
+function render(now) {
+  requestAnimationFrame(render);
+  const dt = lastNow ? Math.min(now - lastNow, 100) : 0;
+  lastNow = now;
+
+  /* 再生時刻を進め、最新フレームから INTERP_DELAY 遅れた位置にゆっくり寄せる */
+  if (frames.length) {
+    const latest = frames[frames.length - 1].tick;
+    playTick += dt / TICK_MS;
+    const err = (latest - INTERP_DELAY) - playTick;
+    if (Math.abs(err) > 10) playTick = latest - INTERP_DELAY;
+    else playTick += err * 0.05;
+    if (playTick > latest) playTick = latest;
+  }
+  /* 再生時刻に追いついたマスの変化を盤面に反映 */
+  while (tileQueue.length && tileQueue[0].tick <= playTick + 0.5) {
+    const u = tileQueue.shift();
+    st.tiles[u.idx] = u.t; st.tilesDirty = true;
+  }
+  if (st.tilesDirty) redrawTiles();
+  ctx.drawImage(tileLayer, 0, 0);
+
+  if (frames.length) {
+    let b = frames.findIndex(f => f.tick >= playTick);
+    if (b < 0) b = frames.length - 1;
+    const fb = frames[b], fa = b > 0 ? frames[b - 1] : fb;
+    const span = fb.tick - fa.tick;
+    const alpha = span > 0 ? Math.min(1, Math.max(0, (playTick - fa.tick) / span)) : 1;
+    /* 敵を先に、主人公を最後に描く */
+    const all = [...fb.ents.values()];
+    const list = [...all.filter(e => e.id !== 0), ...all.filter(e => e.id === 0)];
+    for (const e of list) {
+      const a = fa.ents.get(e.id) || e;
+      let x = e.px, y = e.py;
+      /* ワープ（再登場・やり直し）は補間しない */
+      if (Math.abs(a.px - e.px) <= 2 * SUB && Math.abs(a.py - e.py) <= 2 * SUB) {
+        x = a.px + (e.px - a.px) * alpha;
+        y = a.py + (e.py - a.py) * alpha;
+      }
+      drawEntity(e, x * PX_PER_SUB, y * PX_PER_SUB, now);
+    }
+  }
+  updateOverlay(now);
+}
+
+function updateHud() {
   $('hLevel').textContent = st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-';
   $('hScore').textContent = st.score;
   $('hLives').textContent = st.lives;
   $('hGold').textContent = st.gold;
+}
 
-  const ov = $('overlay');
+let overlayText = null;
+function updateOverlay(now) {
   let text = '';
   if (!inputChar) text = 'R32 に接続してください';
   else if (!st.synced) text = '盤面を受信中…';
@@ -198,33 +403,73 @@ function render() {
   else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!';
   else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>';
   else if (GS[st.state] === 'WON') text = 'ALL CLEAR!<br><small>START で最初から</small>';
-  ov.innerHTML = text; ov.hidden = !text;
+  if (text !== overlayText) {
+    const ov = $('overlay'); ov.innerHTML = text; ov.hidden = !text; overlayText = text;
+  }
 }
 
 function fitBoard() {
-  const wrap = $('stage');
+  const stage = $('stage');
   const landscape = matchMedia('(orientation: landscape)').matches;
-  const availW = wrap.clientWidth - (landscape ? 2 * 200 : 0) - 16;
-  const availH = wrap.clientHeight - 16;
-  const size = Math.max(8, Math.floor(Math.min(availW / (W * 0.62), availH / (H * 1.12))));
-  $('board').style.fontSize = size + 'px';
+  const side = landscape ? $('padL').offsetWidth + $('actsR').offsetWidth + 24 : 0;
+  const availW = stage.clientWidth - side - 4, availH = stage.clientHeight - 4;
+  const scale = Math.max(0.5, Math.min(availW / (W * TILE), availH / (H * TILE)));
+  canvas.style.width = Math.floor(W * TILE * scale) + 'px';
+  canvas.style.height = Math.floor(H * TILE * scale) + 'px';
 }
 addEventListener('resize', fitBoard);
 
-/* ===== 送信 ===== */
+/* =====================================================================
+ * 効果音（Web Audio の合成音。iOS では最初のタップで有効になる）
+ * ===================================================================== */
+let audio = null, soundOn = true;
+function ensureAudio() {
+  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; } }
+  if (audio && audio.state === 'suspended') audio.resume();
+}
+function tone(freq, dur, { type = 'square', vol = 0.06, to = null, at = 0 } = {}) {
+  if (!audio || !soundOn) return;
+  const t0 = audio.currentTime + at;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t0);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+  g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(audio.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+}
+function noise(dur, vol = 0.08) {
+  if (!audio || !soundOn) return;
+  const n = Math.floor(audio.sampleRate * dur), buf = audio.createBuffer(1, n, audio.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const s = audio.createBufferSource(), g = audio.createGain(), f = audio.createBiquadFilter();
+  f.type = 'lowpass'; f.frequency.value = 1800; g.gain.value = vol;
+  s.buffer = buf; s.connect(f).connect(g).connect(audio.destination); s.start();
+}
+function playEvents(ev) {
+  if (ev & EV.DIG) noise(0.12);
+  if (ev & EV.GOLD) { tone(988, 0.07); tone(1480, 0.12, { at: 0.07 }); }
+  if (ev & EV.TRAP) tone(180, 0.15, { type: 'triangle', vol: 0.12, to: 120 });
+  if (ev & EV.KILL) tone(330, 0.25, { type: 'sawtooth', vol: 0.05, to: 80 });
+  if (ev & EV.REVEAL) [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.1, { at: i * 0.08 }));
+  if (ev & EV.DEATH) tone(660, 0.6, { type: 'triangle', vol: 0.1, to: 90 });
+  if (ev & EV.CLEAR) [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, 0.12, { at: i * 0.1, vol: 0.07 }));
+}
+$('sound').onclick = () => { ensureAudio(); soundOn = !soundOn; $('sound').textContent = soundOn ? '🔊' : '🔈'; };
+
+/* =====================================================================
+ * 送信と操作ボタン
+ * ===================================================================== */
 async function sendInput() {
   if (!inputChar) return;
   seq = (seq + 1) & 0xff;
-  try { await inputChar.writeValueWithoutResponse(new Uint8Array([buttons, seq])); }
-  catch (e) { /* 送信が詰まったら次の再送に任せる */ }
+  try { await inputChar.writeValueWithoutResponse(new Uint8Array([buttons, seq])); } catch (e) { /* 次の再送に任せる */ }
 }
 async function sendCtrl(cmd, arg = 0) {
   if (!ctrlChar) return;
   try { await ctrlChar.writeValue(new Uint8Array([cmd, arg])); } catch (e) { setMsg('CTRL 失敗: ' + e.message, 'ng'); }
 }
-setInterval(() => { if (buttons) sendInput(); }, 100);  /* 押しっぱなし中は再送 */
+setInterval(() => { if (buttons) sendInput(); }, 100);   /* 押しっぱなし中は再送 */
 
-/* ===== ボタン ===== */
 /* 短いタップでも R32 の tick（50ms）に必ず乗るよう、最低この時間は押したことにする */
 const MIN_HOLD_MS = 150;
 function makeButton(parent, label, bit, cls) {
@@ -233,27 +478,24 @@ function makeButton(parent, label, bit, cls) {
   if (cls) b.className = cls;
   let downAt = 0, releaseTimer = 0;
   const release = () => { releaseTimer = 0; if (buttons & bit) { buttons &= ~bit; sendInput(); } };
-  const down = e => {
-    e.preventDefault();
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault(); ensureAudio();
     b.classList.add('on');
     if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = 0; }
     downAt = performance.now();
     if (!(buttons & bit)) { buttons |= bit; sendInput(); }
-  };
+  });
   const up = e => {
     e.preventDefault();
     if (!b.classList.contains('on')) return;
     b.classList.remove('on');
     const held = performance.now() - downAt;
-    if (held >= MIN_HOLD_MS) release();
-    else releaseTimer = setTimeout(release, MIN_HOLD_MS - held);
+    if (held >= MIN_HOLD_MS) release(); else releaseTimer = setTimeout(release, MIN_HOLD_MS - held);
   };
-  b.addEventListener('pointerdown', down);
   b.addEventListener('pointerup', up);
   b.addEventListener('pointercancel', up);
   b.addEventListener('pointerleave', up);
   parent.appendChild(b);
-  return b;
 }
 function spacer(parent) { parent.appendChild(document.createElement('span')); }
 (function buildControls() {
@@ -264,12 +506,11 @@ function spacer(parent) { parent.appendChild(document.createElement('span')); }
   makeButton(acts, '左掘り', BTN.DL);
   makeButton(acts, '右掘り', BTN.DR);
   makeButton(acts, 'START', BTN.START, 'start');
-  /* 縦向きのときは十字キーとボタンを盤面の下に並べる */
+  /* 横向き: 十字キー | 盤面 | ボタン。縦向き: 盤面の下に並べる */
   const place = () => {
     const landscape = matchMedia('(orientation: landscape)').matches;
-    const ctr = $('controls'), stage = $('stage');
-    if (landscape) { stage.prepend(pad); stage.append(acts); }
-    else { ctr.append(pad, acts); }
+    if (landscape) { $('stage').prepend(pad); $('stage').append(acts); }
+    else { $('controls').append(pad, acts); }
     fitBoard();
   };
   matchMedia('(orientation: landscape)').addEventListener('change', place);
@@ -282,15 +523,18 @@ LEVEL_NAMES.forEach((n, i) => {
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
 
-/* ===== 接続 ===== */
+/* =====================================================================
+ * 接続
+ * ===================================================================== */
 if (!navigator.bluetooth) setMsg('Web Bluetooth 非対応です。iPhone は Bluefy で開いてください', 'ng');
 
 $('connect').onclick = async () => {
+  ensureAudio();
   try {
     setMsg('デバイスを選択…');
     const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
     dev.addEventListener('gattserverdisconnected', () => {
-      inputChar = ctrlChar = null; st.synced = false; dirty = true;
+      inputChar = ctrlChar = null; st.synced = false; resetTimeline();
       setMsg('切断されました（もう一度「接続」を押してください）', 'ng');
     });
     setMsg('接続中…');
@@ -302,20 +546,21 @@ $('connect').onclick = async () => {
     frame.addEventListener('characteristicvaluechanged', onFrame);
     await frame.startNotifications();
     setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
-    dirty = true;
   } catch (e) {
     setMsg('失敗: ' + e.message, 'ng');
   }
 };
 
-/* デバッグ表示（受信レート） */
+/* デバッグ表示 */
 let lastMsgs = 0;
 setInterval(() => {
-  $('debug').textContent = `rx ${st.msgs - lastMsgs}/s  tick ${st.tick}  snapshots ${st.snaps}`;
+  const latest = frames.length ? frames[frames.length - 1].tick : 0;
+  $('debug').textContent = `rx ${st.msgs - lastMsgs}/s  tick ${latest}  lag ${(latest - playTick).toFixed(1)}  snapshots ${st.snaps}`;
   lastMsgs = st.msgs;
 }, 1000);
 
-render();
+updateHud();
+requestAnimationFrame(render);
 </script>
 </body>
 </html>
