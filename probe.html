@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>BURROW Probe</title>
+<style>
+  :root { --bg:#14161c; --fg:#e8e6df; --dim:#8a8f9c; --acc:#f2b84b; --ok:#5fd18a; --ng:#ff6b6b; --pad:#262a35; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg);
+         font:15px/1.5 -apple-system, system-ui, sans-serif; user-select:none; -webkit-user-select:none; }
+  h1 { font-size:18px; margin:0 0 12px; color:var(--acc); letter-spacing:.05em; }
+  button { font:inherit; color:var(--fg); background:var(--pad); border:1px solid #3a4050;
+           border-radius:10px; padding:12px 16px; }
+  #connect { width:100%; background:var(--acc); color:#1a1a1a; border:none; font-weight:600; }
+  #status { margin:10px 0; color:var(--dim); }
+  #status.ok { color:var(--ok); } #status.ng { color:var(--ng); }
+  table { width:100%; border-collapse:collapse; margin:8px 0 16px; font-variant-numeric:tabular-nums; }
+  td { padding:4px 0; border-bottom:1px solid #2a2e38; } td:last-child { text-align:right; }
+  .pads { display:flex; justify-content:space-between; gap:16px; }
+  .dpad { display:grid; grid-template-columns:repeat(3,56px); grid-template-rows:repeat(3,56px); gap:4px; }
+  .dpad button, .dig button { padding:0; font-size:20px; }
+  .dig { display:flex; gap:8px; align-items:center; }
+  .dig button { width:64px; height:64px; border-radius:50%; font-size:14px; }
+  button.on { background:var(--acc); color:#1a1a1a; }
+  #log { margin-top:16px; font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--dim);
+         white-space:pre-wrap; max-height:30vh; overflow:auto; }
+</style>
+</head>
+<body>
+<h1>BURROW Phase1 Probe</h1>
+<button id="connect">R32 に接続</button>
+<div id="status">未接続</div>
+
+<table>
+  <tr><td>APP CPU tick</td><td id="tick">-</td></tr>
+  <tr><td>notify 受信レート</td><td id="rate">-</td></tr>
+  <tr><td>tick の欠け（累計）</td><td id="gaps">-</td></tr>
+  <tr><td>入力 → APP CPU → 戻り（往復）</td><td id="rtt">-</td></tr>
+  <tr><td>往復 平均 / 最大</td><td id="rttstat">-</td></tr>
+  <tr><td>APP CPU が見た入力</td><td id="echo">-</td></tr>
+</table>
+
+<div class="pads">
+  <div class="dpad">
+    <span></span><button data-bit="2">▲</button><span></span>
+    <button data-bit="0">◀</button><span></span><button data-bit="1">▶</button>
+    <span></span><button data-bit="3">▼</button><span></span>
+  </div>
+  <div class="dig">
+    <button data-bit="4">左掘</button>
+    <button data-bit="5">右掘</button>
+  </div>
+</div>
+
+<div id="log"></div>
+
+<script>
+const SVC   = 'a89b7857-53d0-45bf-8e1a-60d92900ca99';
+const INPUT = 'c3acd10b-48f2-4afd-82b1-026cc68f61c9';
+const FRAME = '7591d4ac-6299-427c-a60b-43e9a1bb6dab';
+
+const $ = id => document.getElementById(id);
+// 診断用: 状態とエラーを配信元の Mac のサーバにも送る（サーバのアクセスログに残る）
+const report = m => { try { fetch('/__diag?' + encodeURIComponent(m), { cache: 'no-store' }).catch(() => {}); } catch (_) {} };
+const log = m => { const l = $('log'); l.textContent = `${new Date().toLocaleTimeString()} ${m}\n` + l.textContent; report('log: ' + m); };
+const setStatus = (m, cls='') => { $('status').textContent = m; $('status').className = cls; report('status: ' + m); };
+window.addEventListener('error', e => report('jserror: ' + e.message));
+window.addEventListener('unhandledrejection', e => report('rejection: ' + (e.reason && e.reason.message || e.reason)));
+report(`load secure=${window.isSecureContext} bluetooth=${'bluetooth' in navigator} ua=${navigator.userAgent}`);
+if (navigator.bluetooth && navigator.bluetooth.getAvailability) {
+  navigator.bluetooth.getAvailability().then(a => report('bt availability=' + a)).catch(e => report('bt availability error: ' + e.message));
+}
+
+let inputChar = null, buttons = 0, seq = 0;
+let lastTick = null, gaps = 0, count = 0, rateT0 = performance.now();
+const pending = new Map();   // seq -> 送信時刻
+const rtts = [];
+
+if (!navigator.bluetooth) {
+  setStatus('このブラウザは Web Bluetooth 非対応です（iPhone は Bluefy で開いてください）', 'ng');
+}
+
+$('connect').onclick = async () => {
+  try {
+    setStatus('デバイスを選択…');
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
+    dev.addEventListener('gattserverdisconnected', () => { setStatus('切断されました', 'ng'); log('disconnected'); inputChar = null; });
+    setStatus('接続中…');
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SVC);
+    inputChar = await svc.getCharacteristic(INPUT);
+    const frame = await svc.getCharacteristic(FRAME);
+    frame.addEventListener('characteristicvaluechanged', onFrame);
+    await frame.startNotifications();
+    setStatus(`接続: ${dev.name || '(no name)'}`, 'ok');
+    log('connected, notify started');
+  } catch (e) {
+    setStatus('失敗: ' + e.message, 'ng'); log('error: ' + e);
+  }
+};
+
+function onFrame(ev) {
+  const v = ev.target.value;               // DataView
+  if (v.getUint8(0) !== 0x02 || v.byteLength < 11) return;
+  const tick = v.getUint32(1, true);
+  const echo = v.getUint16(5, true);       // [15:8]=seq [7:0]=buttons
+  if (lastTick !== null && tick > lastTick + 1) gaps += tick - lastTick - 1;
+  lastTick = tick; count++;
+  $('tick').textContent = tick;
+  $('gaps').textContent = gaps;
+  $('echo').textContent = '0x' + (echo & 0xff).toString(16).padStart(2, '0') + ` (seq ${echo >> 8})`;
+
+  const s = echo >> 8;
+  if (pending.has(s)) {
+    const rtt = performance.now() - pending.get(s);
+    pending.delete(s);
+    rtts.push(rtt); if (rtts.length > 50) rtts.shift();
+    $('rtt').textContent = rtt.toFixed(0) + ' ms';
+    const avg = rtts.reduce((a, b) => a + b, 0) / rtts.length;
+    $('rttstat').textContent = `${avg.toFixed(0)} / ${Math.max(...rtts).toFixed(0)} ms`;
+  }
+  const now = performance.now();
+  if (now - rateT0 >= 1000) {
+    $('rate').textContent = (count * 1000 / (now - rateT0)).toFixed(1) + ' /s';
+    count = 0; rateT0 = now;
+  }
+}
+
+async function sendInput() {
+  if (!inputChar) return;
+  seq = (seq + 1) & 0xff;
+  pending.set(seq, performance.now());
+  try {
+    await inputChar.writeValueWithoutResponse(new Uint8Array([buttons, seq]));
+  } catch (e) { log('write error: ' + e.message); }
+}
+
+document.querySelectorAll('button[data-bit]').forEach(b => {
+  const bit = 1 << Number(b.dataset.bit);
+  const down = e => { e.preventDefault(); buttons |= bit; b.classList.add('on'); sendInput(); };
+  const up   = e => { e.preventDefault(); buttons &= ~bit; b.classList.remove('on'); sendInput(); };
+  b.addEventListener('touchstart', down, { passive: false });
+  b.addEventListener('touchend', up);
+  b.addEventListener('touchcancel', up);
+  b.addEventListener('mousedown', down);
+  b.addEventListener('mouseup', up);
+});
+// 押しっぱなし中は 100ms ごとに再送（設計書どおり）
+setInterval(() => { if (buttons) sendInput(); }, 100);
+</script>
+</body>
+</html>

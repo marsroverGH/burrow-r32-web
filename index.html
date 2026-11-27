@@ -2,152 +2,303 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<title>BURROW Probe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>BURROW GOLD</title>
 <style>
-  :root { --bg:#14161c; --fg:#e8e6df; --dim:#8a8f9c; --acc:#f2b84b; --ok:#5fd18a; --ng:#ff6b6b; --pad:#262a35; }
+  :root {
+    --bg:#101218; --panel:#1a1d26; --fg:#e8e6df; --dim:#7d8291; --acc:#f2b84b;
+    --brick:#b8643c; --stone:#8a8f9c; --ladder:#7fd3e6; --bar:#d9c27a; --gold:#ffd23f;
+    --hole:#3a2a22; --player:#6ee08f; --enemy:#ff6b6b; --ok:#5fd18a; --ng:#ff6b6b;
+  }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  body { margin:0; padding:16px; background:var(--bg); color:var(--fg);
-         font:15px/1.5 -apple-system, system-ui, sans-serif; user-select:none; -webkit-user-select:none; }
-  h1 { font-size:18px; margin:0 0 12px; color:var(--acc); letter-spacing:.05em; }
-  button { font:inherit; color:var(--fg); background:var(--pad); border:1px solid #3a4050;
-           border-radius:10px; padding:12px 16px; }
-  #connect { width:100%; background:var(--acc); color:#1a1a1a; border:none; font-weight:600; }
-  #status { margin:10px 0; color:var(--dim); }
-  #status.ok { color:var(--ok); } #status.ng { color:var(--ng); }
-  table { width:100%; border-collapse:collapse; margin:8px 0 16px; font-variant-numeric:tabular-nums; }
-  td { padding:4px 0; border-bottom:1px solid #2a2e38; } td:last-child { text-align:right; }
-  .pads { display:flex; justify-content:space-between; gap:16px; }
-  .dpad { display:grid; grid-template-columns:repeat(3,56px); grid-template-rows:repeat(3,56px); gap:4px; }
-  .dpad button, .dig button { padding:0; font-size:20px; }
-  .dig { display:flex; gap:8px; align-items:center; }
-  .dig button { width:64px; height:64px; border-radius:50%; font-size:14px; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--fg); overflow:hidden;
+         font:14px/1.4 -apple-system, system-ui, sans-serif;
+         user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none;
+         padding:max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+                 max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+  #app { height:100%; display:flex; flex-direction:column; gap:8px; }
+  header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:15px; letter-spacing:.12em; color:var(--acc); }
+  button, select { font:inherit; color:var(--fg); background:var(--panel); border:1px solid #333a4a;
+                   border-radius:8px; padding:6px 10px; }
+  #connect { background:var(--acc); color:#1a1a1a; border:none; font-weight:600; }
+  #hud { display:flex; gap:12px; font-variant-numeric:tabular-nums; flex-wrap:wrap; }
+  #hud b { color:var(--acc); font-weight:600; }
+  #msg { color:var(--dim); font-size:12px; }
+  #msg.ok { color:var(--ok); } #msg.ng { color:var(--ng); }
+
+  #stage { flex:1; min-height:0; display:flex; gap:8px; align-items:center; justify-content:center; }
+  #boardwrap { position:relative; flex:0 1 auto; }
+  #board { margin:0; font-family:ui-monospace, Menlo, monospace; line-height:1.1; background:#0a0b0f;
+           border:1px solid #262a35; border-radius:6px; padding:4px; white-space:pre; }
+  #overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+             text-align:center; font-weight:600; font-size:18px; color:var(--acc);
+             background:rgba(10,11,15,.55); border-radius:6px; pointer-events:none; }
+  #overlay[hidden] { display:none; }
+  .t1 { color:var(--brick); } .t2 { color:var(--stone); } .t3 { color:var(--ladder); }
+  .t4 { color:var(--bar); } .t5 { color:var(--gold); } .t6, .t8 { color:var(--brick); opacity:.5; }
+  .t7 { color:var(--hole); }
+  .p { color:var(--player); font-weight:700; } .e { color:var(--enemy); font-weight:700; }
+  .ec { color:var(--gold); background:#5a1c1c; font-weight:700; } .px { color:var(--ng); }
+
+  .pad { display:grid; grid-template-columns:repeat(3, 58px); grid-template-rows:repeat(3, 58px); gap:4px; flex:none; }
+  .pad button, .acts button { padding:0; font-size:20px; touch-action:none; }
+  .acts { display:grid; grid-template-columns:repeat(2, 66px); gap:8px; align-items:center; flex:none; }
+  .acts button { height:66px; border-radius:50%; font-size:13px; }
+  .acts .start { height:36px; border-radius:18px; grid-column:span 2; }
   button.on { background:var(--acc); color:#1a1a1a; }
-  #log { margin-top:16px; font:12px/1.4 ui-monospace, Menlo, monospace; color:var(--dim);
-         white-space:pre-wrap; max-height:30vh; overflow:auto; }
+  #controls { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  #controls .slot { display:contents; }
+
+  /* 横向き: 十字キー | 盤面 | ボタン */
+  @media (orientation: landscape) {
+    #controls { display:contents; }
+    #stage { order:2; }
+    #stage .padL { order:1; } #boardwrap { order:2; } #stage .actsR { order:3; }
+  }
+  #debug { color:var(--dim); font:11px ui-monospace, Menlo, monospace; }
 </style>
 </head>
 <body>
-<h1>BURROW Phase1 Probe</h1>
-<button id="connect">R32 に接続</button>
-<div id="status">未接続</div>
-
-<table>
-  <tr><td>APP CPU tick</td><td id="tick">-</td></tr>
-  <tr><td>notify 受信レート</td><td id="rate">-</td></tr>
-  <tr><td>tick の欠け（累計）</td><td id="gaps">-</td></tr>
-  <tr><td>入力 → APP CPU → 戻り（往復）</td><td id="rtt">-</td></tr>
-  <tr><td>往復 平均 / 最大</td><td id="rttstat">-</td></tr>
-  <tr><td>APP CPU が見た入力</td><td id="echo">-</td></tr>
-</table>
-
-<div class="pads">
-  <div class="dpad">
-    <span></span><button data-bit="2">▲</button><span></span>
-    <button data-bit="0">◀</button><span></span><button data-bit="1">▶</button>
-    <span></span><button data-bit="3">▼</button><span></span>
+<div id="app">
+  <header>
+    <h1>BURROW GOLD</h1>
+    <button id="connect">R32 に接続</button>
+    <select id="levelSel" title="ステージ"></select>
+    <button id="newGame">はじめから</button>
+    <span id="msg">未接続</span>
+  </header>
+  <div id="hud">
+    <span>STAGE <b id="hLevel">-</b></span>
+    <span>SCORE <b id="hScore">0</b></span>
+    <span>LIVES <b id="hLives">-</b></span>
+    <span>GOLD <b id="hGold">-</b></span>
   </div>
-  <div class="dig">
-    <button data-bit="4">左掘</button>
-    <button data-bit="5">右掘</button>
+
+  <div id="stage">
+    <div class="pad padL" id="padL"></div>
+    <div id="boardwrap">
+      <pre id="board"></pre>
+      <div id="overlay">R32 に接続してください</div>
+    </div>
+    <div class="acts actsR" id="actsR"></div>
   </div>
+  <div id="controls"></div>
+  <div id="debug"></div>
 </div>
 
-<div id="log"></div>
-
 <script>
-const SVC   = 'a89b7857-53d0-45bf-8e1a-60d92900ca99';
-const INPUT = 'c3acd10b-48f2-4afd-82b1-026cc68f61c9';
-const FRAME = '7591d4ac-6299-427c-a60b-43e9a1bb6dab';
+'use strict';
+/* ===== プロトコル（common/protocol.h と同じ） ===== */
+const SVC   = '10d5264c-9c84-4d7a-b9a2-e9eef675b7c3';
+const INPUT = 'a200b26b-e9a1-4b05-80ed-8764142ec6e4';
+const FRAME = '32c55572-5cfb-4330-8bd5-77a156e55f2a';
+const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
+const W = 28, H = 16, SUB = 4;
+const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
+const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_RESYNC = 4;
+const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
+const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
+const E_DEAD = 6;
+const LEVEL_NAMES = ['First Tunnel', 'Rope Valley', 'Deep Quarry'];
+
+/* 表示タイル(enum dtile) → 文字とクラス */
+const TILE_CH = [' ', '▓', '█', 'H', '─', '$', '▒', '·', '░'];
+
+/* ===== 状態 ===== */
+const st = {
+  tiles: new Uint8Array(W * H), pending: new Uint8Array(W * H), pendingSnap: -1, partsSeen: 0,
+  synced: false, ents: [], state: 0, level: 0, lives: 0, gold: 0, score: 0, paused: 0,
+  tick: 0, msgs: 0, snaps: 0,
+};
+let inputChar = null, ctrlChar = null, buttons = 0, seq = 0, dirty = true;
 
 const $ = id => document.getElementById(id);
-// 診断用: 状態とエラーを配信元の Mac のサーバにも送る（サーバのアクセスログに残る）
-const report = m => { try { fetch('/__diag?' + encodeURIComponent(m), { cache: 'no-store' }).catch(() => {}); } catch (_) {} };
-const log = m => { const l = $('log'); l.textContent = `${new Date().toLocaleTimeString()} ${m}\n` + l.textContent; report('log: ' + m); };
-const setStatus = (m, cls='') => { $('status').textContent = m; $('status').className = cls; report('status: ' + m); };
-window.addEventListener('error', e => report('jserror: ' + e.message));
-window.addEventListener('unhandledrejection', e => report('rejection: ' + (e.reason && e.reason.message || e.reason)));
-report(`load secure=${window.isSecureContext} bluetooth=${'bluetooth' in navigator} ua=${navigator.userAgent}`);
-if (navigator.bluetooth && navigator.bluetooth.getAvailability) {
-  navigator.bluetooth.getAvailability().then(a => report('bt availability=' + a)).catch(e => report('bt availability error: ' + e.message));
-}
+const setMsg = (m, cls = '') => { $('msg').textContent = m; $('msg').className = cls; };
 
-let inputChar = null, buttons = 0, seq = 0;
-let lastTick = null, gaps = 0, count = 0, rateT0 = performance.now();
-const pending = new Map();   // seq -> 送信時刻
-const rtts = [];
-
-if (!navigator.bluetooth) {
-  setStatus('このブラウザは Web Bluetooth 非対応です（iPhone は Bluefy で開いてください）', 'ng');
-}
-
-$('connect').onclick = async () => {
-  try {
-    setStatus('デバイスを選択…');
-    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
-    dev.addEventListener('gattserverdisconnected', () => { setStatus('切断されました', 'ng'); log('disconnected'); inputChar = null; });
-    setStatus('接続中…');
-    const gatt = await dev.gatt.connect();
-    const svc = await gatt.getPrimaryService(SVC);
-    inputChar = await svc.getCharacteristic(INPUT);
-    const frame = await svc.getCharacteristic(FRAME);
-    frame.addEventListener('characteristicvaluechanged', onFrame);
-    await frame.startNotifications();
-    setStatus(`接続: ${dev.name || '(no name)'}`, 'ok');
-    log('connected, notify started');
-  } catch (e) {
-    setStatus('失敗: ' + e.message, 'ng'); log('error: ' + e);
-  }
-};
-
+/* ===== 受信 ===== */
 function onFrame(ev) {
-  const v = ev.target.value;               // DataView
-  if (v.getUint8(0) !== 0x02 || v.byteLength < 11) return;
-  const tick = v.getUint32(1, true);
-  const echo = v.getUint16(5, true);       // [15:8]=seq [7:0]=buttons
-  if (lastTick !== null && tick > lastTick + 1) gaps += tick - lastTick - 1;
-  lastTick = tick; count++;
-  $('tick').textContent = tick;
-  $('gaps').textContent = gaps;
-  $('echo').textContent = '0x' + (echo & 0xff).toString(16).padStart(2, '0') + ` (seq ${echo >> 8})`;
-
-  const s = echo >> 8;
-  if (pending.has(s)) {
-    const rtt = performance.now() - pending.get(s);
-    pending.delete(s);
-    rtts.push(rtt); if (rtts.length > 50) rtts.shift();
-    $('rtt').textContent = rtt.toFixed(0) + ' ms';
-    const avg = rtts.reduce((a, b) => a + b, 0) / rtts.length;
-    $('rttstat').textContent = `${avg.toFixed(0)} / ${Math.max(...rtts).toFixed(0)} ms`;
+  const v = new Uint8Array(ev.target.value.buffer, ev.target.value.byteOffset, ev.target.value.byteLength);
+  st.msgs++;
+  switch (v[0]) {
+    case MSG_LEVEL: {
+      const snap = v[1], part = v[2], nparts = v[3];
+      if (snap !== st.pendingSnap) { st.pendingSnap = snap; st.partsSeen = 0; }
+      for (let k = 0; k < TILES_PER_PART; k++) {
+        const idx = part * TILES_PER_PART + k;
+        if (idx >= W * H) break;
+        const b = v[LEVEL_HDR + (k >> 1)];
+        st.pending[idx] = (k & 1) ? (b >> 4) : (b & 15);
+      }
+      st.partsSeen |= 1 << part;
+      if (st.partsSeen === (1 << nparts) - 1) {
+        st.tiles.set(st.pending); st.synced = true; st.snaps++;
+        st.level = (v[4] << 24) >> 24;
+      }
+      break;
+    }
+    case MSG_FRAME: {
+      st.tick = v[1] | (v[2] << 8);
+      st.state = v[3];
+      const nEnt = v[5], nTiles = v[6];
+      let p = FRAME_HDR;
+      st.ents = [];
+      for (let i = 0; i < nEnt; i++, p += 4) {
+        const f = v[p];
+        st.ents.push({ id: f & 7, kind: (f >> 3) & 1, facing: (f >> 4) & 1, carry: (f >> 5) & 1,
+                       px: v[p + 1], py: v[p + 2], state: v[p + 3] });
+      }
+      for (let k = 0; k < nTiles; k++, p += 3) st.tiles[v[p] | (v[p + 1] << 8)] = v[p + 2];
+      break;
+    }
+    case MSG_STATUS:
+      st.state = v[1]; st.level = (v[2] << 24) >> 24; st.lives = v[3]; st.gold = v[4];
+      st.score = (v[5] | (v[6] << 8) | (v[7] << 16) | (v[8] << 24)) >>> 0; st.paused = v[9];
+      break;
   }
-  const now = performance.now();
-  if (now - rateT0 >= 1000) {
-    $('rate').textContent = (count * 1000 / (now - rateT0)).toFixed(1) + ' /s';
-    count = 0; rateT0 = now;
-  }
+  dirty = true;
 }
 
+/* ===== 描画（文字表示） ===== */
+const esc = c => c === '&' ? '&amp;' : c === '<' ? '&lt;' : c;
+function render() {
+  requestAnimationFrame(render);
+  if (!dirty) return;
+  dirty = false;
+  const cell = new Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const t = st.tiles[i];
+    cell[i] = t ? `<span class="t${t}">${TILE_CH[t]}</span>` : ' ';
+  }
+  for (const e of st.ents) {
+    const x = Math.round(e.px / SUB), y = Math.round(e.py / SUB);
+    if (x < 0 || x >= W || y < 0 || y >= H) continue;
+    let html;
+    if (e.kind === 0) html = e.state === E_DEAD ? '<span class="px">x</span>' : '<span class="p">@</span>';
+    else html = e.carry ? `<span class="ec">${esc('&')}</span>` : `<span class="e">${esc('&')}</span>`;
+    cell[y * W + x] = html;
+  }
+  let out = '';
+  for (let y = 0; y < H; y++) out += cell.slice(y * W, y * W + W).join('') + (y < H - 1 ? '\n' : '');
+  $('board').innerHTML = out;
+
+  $('hLevel').textContent = st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-';
+  $('hScore').textContent = st.score;
+  $('hLives').textContent = st.lives;
+  $('hGold').textContent = st.gold;
+
+  const ov = $('overlay');
+  let text = '';
+  if (!inputChar) text = 'R32 に接続してください';
+  else if (!st.synced) text = '盤面を受信中…';
+  else if (st.paused) text = 'PAUSE<br><small>どれかのボタンで再開</small>';
+  else if (GS[st.state] === 'DEAD') text = 'MISS!';
+  else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!';
+  else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>';
+  else if (GS[st.state] === 'WON') text = 'ALL CLEAR!<br><small>START で最初から</small>';
+  ov.innerHTML = text; ov.hidden = !text;
+}
+
+function fitBoard() {
+  const wrap = $('stage');
+  const landscape = matchMedia('(orientation: landscape)').matches;
+  const availW = wrap.clientWidth - (landscape ? 2 * 200 : 0) - 16;
+  const availH = wrap.clientHeight - 16;
+  const size = Math.max(8, Math.floor(Math.min(availW / (W * 0.62), availH / (H * 1.12))));
+  $('board').style.fontSize = size + 'px';
+}
+addEventListener('resize', fitBoard);
+
+/* ===== 送信 ===== */
 async function sendInput() {
   if (!inputChar) return;
   seq = (seq + 1) & 0xff;
-  pending.set(seq, performance.now());
-  try {
-    await inputChar.writeValueWithoutResponse(new Uint8Array([buttons, seq]));
-  } catch (e) { log('write error: ' + e.message); }
+  try { await inputChar.writeValueWithoutResponse(new Uint8Array([buttons, seq])); }
+  catch (e) { /* 送信が詰まったら次の再送に任せる */ }
 }
+async function sendCtrl(cmd, arg = 0) {
+  if (!ctrlChar) return;
+  try { await ctrlChar.writeValue(new Uint8Array([cmd, arg])); } catch (e) { setMsg('CTRL 失敗: ' + e.message, 'ng'); }
+}
+setInterval(() => { if (buttons) sendInput(); }, 100);  /* 押しっぱなし中は再送 */
 
-document.querySelectorAll('button[data-bit]').forEach(b => {
-  const bit = 1 << Number(b.dataset.bit);
-  const down = e => { e.preventDefault(); buttons |= bit; b.classList.add('on'); sendInput(); };
-  const up   = e => { e.preventDefault(); buttons &= ~bit; b.classList.remove('on'); sendInput(); };
-  b.addEventListener('touchstart', down, { passive: false });
-  b.addEventListener('touchend', up);
-  b.addEventListener('touchcancel', up);
-  b.addEventListener('mousedown', down);
-  b.addEventListener('mouseup', up);
+/* ===== ボタン ===== */
+function makeButton(parent, label, bit, cls) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  if (cls) b.className = cls;
+  const down = e => { e.preventDefault(); if (!(buttons & bit)) { buttons |= bit; b.classList.add('on'); sendInput(); } };
+  const up = e => { e.preventDefault(); if (buttons & bit) { buttons &= ~bit; b.classList.remove('on'); sendInput(); } };
+  b.addEventListener('pointerdown', down);
+  b.addEventListener('pointerup', up);
+  b.addEventListener('pointercancel', up);
+  b.addEventListener('pointerleave', up);
+  parent.appendChild(b);
+  return b;
+}
+function spacer(parent) { parent.appendChild(document.createElement('span')); }
+(function buildControls() {
+  const pad = $('padL'), acts = $('actsR');
+  spacer(pad); makeButton(pad, '▲', BTN.U); spacer(pad);
+  makeButton(pad, '◀', BTN.L); spacer(pad); makeButton(pad, '▶', BTN.R);
+  spacer(pad); makeButton(pad, '▼', BTN.D); spacer(pad);
+  makeButton(acts, '左掘り', BTN.DL);
+  makeButton(acts, '右掘り', BTN.DR);
+  makeButton(acts, 'START', BTN.START, 'start');
+  /* 縦向きのときは十字キーとボタンを盤面の下に並べる */
+  const place = () => {
+    const landscape = matchMedia('(orientation: landscape)').matches;
+    const ctr = $('controls'), stage = $('stage');
+    if (landscape) { stage.prepend(pad); stage.append(acts); }
+    else { ctr.append(pad, acts); }
+    fitBoard();
+  };
+  matchMedia('(orientation: landscape)').addEventListener('change', place);
+  place();
+})();
+
+LEVEL_NAMES.forEach((n, i) => {
+  const o = document.createElement('option'); o.value = i; o.textContent = `${i + 1}. ${n}`; $('levelSel').append(o);
 });
-// 押しっぱなし中は 100ms ごとに再送（設計書どおり）
-setInterval(() => { if (buttons) sendInput(); }, 100);
+$('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
+$('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
+
+/* ===== 接続 ===== */
+if (!navigator.bluetooth) setMsg('Web Bluetooth 非対応です。iPhone は Bluefy で開いてください', 'ng');
+
+$('connect').onclick = async () => {
+  try {
+    setMsg('デバイスを選択…');
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
+    dev.addEventListener('gattserverdisconnected', () => {
+      inputChar = ctrlChar = null; st.synced = false; dirty = true;
+      setMsg('切断されました（もう一度「接続」を押してください）', 'ng');
+    });
+    setMsg('接続中…');
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SVC);
+    inputChar = await svc.getCharacteristic(INPUT);
+    ctrlChar = await svc.getCharacteristic(CTRL);
+    const frame = await svc.getCharacteristic(FRAME);
+    frame.addEventListener('characteristicvaluechanged', onFrame);
+    await frame.startNotifications();
+    setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
+    dirty = true;
+  } catch (e) {
+    setMsg('失敗: ' + e.message, 'ng');
+  }
+};
+
+/* デバッグ表示（受信レート） */
+let lastMsgs = 0;
+setInterval(() => {
+  $('debug').textContent = `rx ${st.msgs - lastMsgs}/s  tick ${st.tick}  snapshots ${st.snaps}`;
+  lastMsgs = st.msgs;
+}, 1000);
+
+render();
 </script>
 </body>
 </html>
