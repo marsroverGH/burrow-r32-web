@@ -42,7 +42,7 @@
                font-size:12px; line-height:1.4; pointer-events:none; }
   #demoBadge b { color:var(--acc); letter-spacing:.15em; animation:blink 1s steps(2) infinite; }
   #demoBadge[hidden] { display:none; }
-  #demo.on, #endless.on, #hint.on { background:var(--acc); color:#1a1a1a; }
+  #demo.on, #endless.on, #hint.on, #ghost.on { background:var(--acc); color:#1a1a1a; }
   @keyframes blink { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { #demoBadge b { animation:none; } }
 
@@ -69,6 +69,7 @@
     <button id="endless" title="PRO CPU が作る面を次々に遊ぶ">∞ 無限</button>
     <button id="mode" title="移動の操作方法">移動: おまかせ</button>
     <button id="hint" title="AI の助言を表示（PRO CPU が計算）">💡 お助け</button>
+    <button id="ghost" title="一番速いクリアの再生（半透明）">👻 ゴースト</button>
     <button id="sound">🔊</button>
     <span id="msg">未接続</span>
   </header>
@@ -78,6 +79,8 @@
     <span>LIVES <b id="hLives">-</b></span>
     <span>GOLD <b id="hGold">-</b></span>
     <span id="hRewindBox" hidden>⏪ <b id="hRewind">-</b></span>
+    <span>HI <b id="hHi">-</b></span>
+    <span id="hBestBox" hidden title="この面のゴースト（一番速いクリア）">👻 <b id="hBest">-</b></span>
     <span id="hGenBox" hidden title="PRO CPU が作って AI が試し遊びした面の数">作り置き <b id="hGen">-</b></span>
   </div>
 
@@ -106,7 +109,8 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3, MSG_HINT = 4;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8, CTRL_HINT = 9;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8, CTRL_HINT = 9, CTRL_GHOST = 10;
+const GHOST_ID = 6;          /* ゴーストはこの番号のキャラとして届く */
 const GEN_WAITING = 0x80;   /* 次の面ができるのを待っている */
 const REWIND_NONE = 0xFF;   /* 巻き戻しが使えない（デモ中・古いファームウェア） */
 const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
@@ -208,6 +212,13 @@ function onFrame(ev) {
       st.endless = v.length > 12 ? v[12] : 0;
       st.genReady = v.length > 13 ? (v[13] & 0x7f) : 0;
       st.genWait = v.length > 13 ? !!(v[13] & GEN_WAITING) : false;
+      st.hi = v.length > 17 ? (v[14] | (v[15] << 8) | (v[16] << 16) | (v[17] << 24)) >>> 0 : 0;
+      {
+        const best = v.length > 19 ? (v[18] | (v[19] << 8)) : 0;
+        /* 同じ面で記録が縮んだら新記録 */
+        if (best && st.best && best < st.best && st.bestLevel === st.level) newRecordAt = performance.now();
+        st.best = best; st.bestLevel = st.level;
+      }
       updateHud();
       break;
   }
@@ -368,6 +379,11 @@ function drawEntity(e, x, y, now) {
   if (e.kind === 0 && e.state === E.DEAD) {
     if (((now / 100) | 0) % 2) return;                             /* ミス: 点滅 */
   }
+  if (e.id === GHOST_ID) {
+    /* ゴースト: 半透明で描く（ほかの飾りは付けない） */
+    ctx.save(); ctx.globalAlpha = 0.38; ctx.drawImage(spr, dx, dy); ctx.restore();
+    return;
+  }
   ctx.drawImage(spr, dx, dy);
   if (e.kind === 1 && e.carry) ctx.drawImage(SPRITES.nugget[0], dx + 4, dy - 4);
   if (e.kind === 0 && e.resv && ((now / 250) | 0) % 2 === 0) drawReservation(e, dx + 6, dy - 3);
@@ -474,6 +490,9 @@ function updateHud() {
   $('endless').classList.toggle('on', !!st.endless || !!(st.genWait && !st.demo));
   $('hGenBox').hidden = !st.endless && !st.genWait;
   $('hGen').textContent = `${st.genReady} 面`;
+  $('hHi').textContent = Math.max(st.hi || 0, st.score || 0);
+  $('hBestBox').hidden = !st.best;
+  if (st.best) $('hBest').textContent = fmtTicks(st.best);
   $('hScore').textContent = st.score;
   $('hLives').textContent = st.lives;
   $('hGold').textContent = st.gold;
@@ -486,6 +505,13 @@ function updateHud() {
     rw.disabled = !canRewind || st.rewinds === 0 || !inputChar;
   }
 }
+
+/* tick 数を「分:秒.1」に（1 tick = 50ms） */
+function fmtTicks(t) {
+  const ds = Math.round(t / 2), m = Math.floor(ds / 600), sec = (ds % 600) / 10;
+  return `${m}:${sec < 10 ? '0' : ''}${sec.toFixed(1)}`;
+}
+let newRecordAt = 0;
 
 /* ミス・ゲームオーバーの表示に添える巻き戻しの案内 */
 function rewindHint() {
@@ -502,7 +528,9 @@ function updateOverlay(now) {
   else if (st.genWait && st.paused) text = '面を作っています…<br><small>PRO CPU が面を作り、AI が試し遊びしています</small>';
   else if (st.paused) text = 'PAUSE<br><small>どれかのボタンで再開</small>';
   else if (GS[st.state] === 'DEAD') text = 'MISS!' + rewindHint();
-  else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!' + (st.genWait ? '<br><small>次の面を作っています…</small>' : '');
+  else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!' +
+    (performance.now() - newRecordAt < 4000 ? `<br><small>👻 新記録！ ${fmtTicks(st.best)}</small>` : '') +
+    (st.genWait ? '<br><small>次の面を作っています…</small>' : '');
   else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>' + rewindHint();
   else if (GS[st.state] === 'WON') text = 'ALL CLEAR!<br><small>START で最初から</small>';
   const showDemo = !!(inputChar && st.synced && st.demo);
@@ -653,6 +681,16 @@ $('hint').onclick = () => {
   sendCtrl(CTRL_HINT, hintOn ? 1 : 0);
 };
 showHint();
+/* ゴースト（既定はオン。保存しておき、接続したら R32 に伝える） */
+let ghostOn = true;
+try { ghostOn = localStorage.getItem('burrow.ghost') !== '0'; } catch (e) { /* 既定のまま */ }
+function showGhost() { $('ghost').classList.toggle('on', ghostOn); }
+$('ghost').onclick = () => {
+  ghostOn = !ghostOn; showGhost();
+  try { localStorage.setItem('burrow.ghost', ghostOn ? '1' : '0'); } catch (e) { /* 無視 */ }
+  sendCtrl(CTRL_GHOST, ghostOn ? 1 : 0);
+};
+showGhost();
 $('endless').onclick = () => { ensureAudio(); sendCtrl(CTRL_ENDLESS, st.endless || st.genWait ? 0 : 1); };
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
@@ -682,6 +720,7 @@ $('connect').onclick = async () => {
     await frame.startNotifications();
     await sendCtrl(CTRL_MOVE_MODE, autoMove ? 1 : 0);   /* 選んでいる操作方法を R32 に伝える */
     await sendCtrl(CTRL_HINT, hintOn ? 1 : 0);           /* お助け表示の設定も */
+    await sendCtrl(CTRL_GHOST, ghostOn ? 1 : 0);         /* ゴーストの設定も */
     setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
     updateHud();
   } catch (e) {
