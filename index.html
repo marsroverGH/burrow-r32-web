@@ -42,7 +42,7 @@
                font-size:12px; line-height:1.4; pointer-events:none; }
   #demoBadge b { color:var(--acc); letter-spacing:.15em; animation:blink 1s steps(2) infinite; }
   #demoBadge[hidden] { display:none; }
-  #demo.on, #endless.on, #hint.on, #ghost.on, #smart.on { background:var(--acc); color:#1a1a1a; }
+  #demo.on, #endless.on, #hint.on, #ghost.on, #smart.on, #music.on { background:var(--acc); color:#1a1a1a; }
   @keyframes blink { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { #demoBadge b { animation:none; } }
 
@@ -71,7 +71,8 @@
     <button id="hint" title="AI の助言を表示（PRO CPU が計算）">💡 お助け</button>
     <button id="ghost" title="一番速いクリアの再生（半透明）">👻 ゴースト</button>
     <button id="smart" title="敵の強さ（かしこい: 先回り・挟み撃ちをする）">敵: ふつう</button>
-    <button id="sound">🔊</button>
+    <button id="sound" title="効果音">🔊</button>
+    <button id="music" title="音楽">🎵</button>
     <span id="msg">未接続</span>
   </header>
   <div id="hud">
@@ -280,12 +281,17 @@ const SPRITES = {};
 for (const [name, rows] of Object.entries(SPR)) SPRITES[name] = [makeSprite(rows, false), makeSprite(rows, true)];
 
 /* タイル（16x16）はコードで描く */
+/* マスごとに少しだけ色を変える（同じ模様の繰り返しに見えないように） */
+const BRICK_SHADES = ['#b8643c', '#b05f39', '#be6a40', '#b36138'];
+function tileHash(x0, y0) { return ((x0 * 73856093) ^ (y0 * 19349663)) >>> 0; }
 function drawTile(g, t, x0, y0) {
   const px = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x0 + x, y0 + y, w, h); };
+  const hsh = tileHash(x0, y0);
   const brick = (topOnly) => {
     const rows = topOnly ? 1 : 2;
     for (let r = 0; r < rows; r++) {
-      px(0, r * 8, 16, 8, '#b8643c');
+      px(0, r * 8, 16, 8, BRICK_SHADES[(hsh >> (r * 3)) & 3]);
+      if ((hsh >> (5 + r)) & 1) px(((hsh >> 8) & 7) + 3, r * 8 + 3, 2, 1, '#9c5230');   /* 小さな欠け */
       px(0, r * 8, 16, 1, '#d98a5c');            /* 上の明るい縁 */
       px(0, r * 8 + 7, 16, 1, '#5a2a18');        /* 目地 */
       const off = r ? 4 : 0;
@@ -330,15 +336,107 @@ const tileLayer = document.createElement('canvas');
 tileLayer.width = W * TILE; tileLayer.height = H * TILE;
 const tctx = tileLayer.getContext('2d');
 
+/* 背景（盤面が変わっても同じなので1回だけ描いておく）: 奥の岩肌・遠くの岩の影・光る結晶 */
+const bgLayer = document.createElement('canvas');
+bgLayer.width = W * TILE; bgLayer.height = H * TILE;
+(function drawBackground() {
+  const g = bgLayer.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, H * TILE);
+  grad.addColorStop(0, '#171a28'); grad.addColorStop(0.6, '#10121b'); grad.addColorStop(1, '#0a0b10');
+  g.fillStyle = grad; g.fillRect(0, 0, W * TILE, H * TILE);
+  let r = 12345;
+  const rnd = () => { r = (r * 1103515245 + 12345) >>> 0; return (r >>> 8) / 16777216; };
+  /* 遠くの岩の影（2層） */
+  [['rgba(40,44,62,0.55)', 0.55, 46], ['rgba(28,31,44,0.8)', 0.75, 30]].forEach(([col, base, amp]) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, H * TILE);
+    for (let x = 0; x <= W * TILE; x += 16) g.lineTo(x, H * TILE * base + (rnd() - 0.5) * amp);
+    g.lineTo(W * TILE, H * TILE); g.closePath(); g.fill();
+  });
+  /* 岩肌の粒 */
+  for (let i = 0; i < 420; i++) {
+    g.fillStyle = `rgba(255,255,255,${0.015 + rnd() * 0.03})`;
+    g.fillRect((rnd() * W * TILE) | 0, (rnd() * H * TILE) | 0, 1, 1);
+  }
+  /* 光る結晶（水色・紫） */
+  for (let i = 0; i < 14; i++) {
+    const x = (rnd() * W * TILE) | 0, y = (rnd() * H * TILE) | 0, c = rnd() < 0.5 ? '95,211,243' : '178,120,240';
+    g.fillStyle = `rgba(${c},0.18)`; g.fillRect(x - 2, y - 2, 5, 5);
+    g.fillStyle = `rgba(${c},0.55)`; g.fillRect(x, y - 1, 1, 3); g.fillRect(x - 1, y, 3, 1);
+  }
+})();
+
+const SOLID_TILES = new Set([D.BRICK, D.STONE, D.OPENING, D.CLOSING]);
 function redrawTiles() {
-  /* 背景: 岩盤のうす暗いグラデーション */
-  const grad = tctx.createLinearGradient(0, 0, 0, H * TILE);
-  grad.addColorStop(0, '#141722'); grad.addColorStop(1, '#0b0c11');
-  tctx.fillStyle = grad; tctx.fillRect(0, 0, W * TILE, H * TILE);
-  tctx.fillStyle = 'rgba(255,255,255,0.025)';
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (((x * 7 + y * 13) % 11) === 0) tctx.fillRect(x * TILE + 7, y * TILE + 9, 1, 1);
+  tctx.drawImage(bgLayer, 0, 0);
   for (let i = 0; i < W * H; i++) if (st.tiles[i]) drawTile(tctx, st.tiles[i], (i % W) * TILE, ((i / W) | 0) * TILE);
+  /* 床の下の影（奥行き）: 上が床のマスの上端を少し暗く */
+  for (let i = W; i < W * H; i++) {
+    if (!SOLID_TILES.has(st.tiles[i - W]) || SOLID_TILES.has(st.tiles[i])) continue;
+    const x = (i % W) * TILE, y = ((i / W) | 0) * TILE;
+    tctx.fillStyle = 'rgba(0,0,0,0.35)'; tctx.fillRect(x, y, TILE, 2);
+    tctx.fillStyle = 'rgba(0,0,0,0.18)'; tctx.fillRect(x, y + 2, TILE, 2);
+  }
   st.tilesDirty = false;
+}
+
+/* =====================================================================
+ * 演出（粒・画面の揺れ・光）。サーバーから来る情報は変えず、ページの中だけで飾る
+ * ===================================================================== */
+const particles = [];
+let shakeUntil = 0, flashUntil = 0, flashColor = '255,255,255';
+function burst(x, y, n, colors, { speed = 1.2, life = 600, grav = 0.004, size = 2 } = {}) {
+  for (let i = 0; i < n && particles.length < 220; i++) {
+    const a = Math.random() * Math.PI * 2, v = speed * (0.4 + Math.random() * 0.8);
+    particles.push({ x, y, vx: Math.cos(a) * v * 0.06, vy: Math.sin(a) * v * 0.06 - 0.03, life, max: life,
+                     grav, size, color: colors[(Math.random() * colors.length) | 0] });
+  }
+}
+function drawParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    p.vy += p.grav * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    ctx.globalAlpha = Math.min(1, p.life / (p.max * 0.5));
+    ctx.fillStyle = p.color; ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+}
+/* 盤面のマスが変わった瞬間（表示の時刻に合わせて）の演出 */
+function onTileChange(idx, from, to) {
+  const x = (idx % W) * TILE + TILE / 2, y = ((idx / W) | 0) * TILE + TILE / 2;
+  if (to === D.OPENING && from === D.BRICK) burst(x, y - 2, 10, ['#b8643c', '#d98a5c', '#5a2a18'], { speed: 1.4, life: 500, grav: 0.006 });
+  else if (from === D.GOLD && to === D.EMPTY) burst(x, y, 14, ['#ffd23f', '#fff3a0', '#ffe680'], { speed: 1.6, life: 700, grav: 0.001 });
+  else if (to === D.LADDER && from === D.EMPTY) burst(x, y, 4, ['#f5e6c4', '#5fd3f3'], { speed: 0.5, life: 900, grav: -0.0006 });
+  else if (from === D.CLOSING && to === D.BRICK) burst(x, y - 6, 5, ['#8a6a50', '#5a2a18'], { speed: 0.6, life: 400, grav: 0.004 });
+}
+/* 金塊のきらめき（マスごとにずらして、ときどき光る） */
+function drawGoldGlints(now) {
+  for (let i = 0; i < W * H; i++) {
+    if (st.tiles[i] !== D.GOLD) continue;
+    const ph = ((now / 90) + (tileHash(i, 7) & 63)) % 64;
+    if (ph > 6) continue;
+    const x = (i % W) * TILE + 6 + (tileHash(i, 3) & 3), y = ((i / W) | 0) * TILE + 8;
+    ctx.fillStyle = `rgba(255,255,240,${1 - ph / 6})`;
+    ctx.fillRect(x, y - 2, 1, 5); ctx.fillRect(x - 2, y, 5, 1);
+  }
+}
+/* 主人公のまわりだけ明るく、遠くを少し暗く（洞窟のランプ） */
+let lampX = W * TILE / 2, lampY = H * TILE / 2;
+function drawLamp() {
+  const g = ctx.createRadialGradient(lampX, lampY, 40, lampX, lampY, 230);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,8,0.42)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W * TILE, H * TILE);
+}
+/* ゴースト用の、青白く染めたスプライト */
+const GHOST_SPRITES = {};
+for (const name of ['stand', 'run1', 'run2', 'climb1', 'dig', 'fall']) {
+  GHOST_SPRITES[name] = SPRITES[name].map(src => {
+    const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+    const g = c.getContext('2d'); g.drawImage(src, 0, 0);
+    g.globalCompositeOperation = 'source-atop'; g.fillStyle = 'rgba(190,238,255,0.85)'; g.fillRect(0, 0, c.width, c.height);
+    return c;
+  });
 }
 
 const lastPos = new Map();   /* id -> {x, y} 前回描いた位置（動きの向きの判定用） */
@@ -370,6 +468,25 @@ function drawEntity(e, x, y, now) {
   if (now - rec.tH > 120) rec.h = false;
   if (now - rec.tV > 120) rec.v = false;
   rec.x = x; rec.y = y;
+  /* 状態が変わった瞬間の演出・足音（表示の時刻に合わせる） */
+  if (rec.state !== undefined && rec.state !== e.state) {
+    if (e.kind === 1 && e.state === E.TRAPPED) burst(x + 8, y + 10, 8, ['#8e4fd6', '#cdb4f5', '#5a2a18'], { speed: 0.9, life: 500 });
+    if (e.kind === 0 && e.id === 0 && e.state === E.DEAD) {
+      burst(x + 8, y + 8, 26, ['#f28c28', '#fff3a0', '#3d7bd9', '#ffffff'], { speed: 2.2, life: 900, grav: 0.003 });
+      shakeUntil = now + 320;
+    }
+  }
+  rec.state = e.state;
+  if (e.id === 0 && (rec.h || rec.v) && e.state !== E.FALL && e.state !== E.DEAD) {
+    const stepNow = ((x + y) >> 3) & 1;
+    if (rec.step !== undefined && stepNow !== rec.step) sfx.step(rec.v && !rec.h);
+    rec.step = stepNow;
+  }
+  /* 足元の影 */
+  if (e.id !== GHOST_ID && e.state !== E.FALL && e.state !== E.TRAPPED) {
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(Math.round(x) + 8, Math.round(y) + 15, 5, 1.5, 0, 0, Math.PI * 2); ctx.fill();
+  }
   let name = pose(e, x, y, { h: rec.h, v: rec.v });
 
   let flip = e.facing ? 0 : 1;
@@ -381,8 +498,9 @@ function drawEntity(e, x, y, now) {
     if (((now / 100) | 0) % 2) return;                             /* ミス: 点滅 */
   }
   if (e.id === GHOST_ID) {
-    /* ゴースト: 半透明で描く（ほかの飾りは付けない） */
-    ctx.save(); ctx.globalAlpha = 0.38; ctx.drawImage(spr, dx, dy); ctx.restore();
+    /* ゴースト: 青白く染めて半透明に、ゆっくり明滅 */
+    const gs = GHOST_SPRITES[name] ? GHOST_SPRITES[name][flip] : spr;
+    ctx.save(); ctx.globalAlpha = 0.5 + 0.15 * Math.sin(now / 300); ctx.drawImage(gs, dx, dy); ctx.restore();
     return;
   }
   ctx.drawImage(spr, dx, dy);
@@ -456,10 +574,16 @@ function render(now) {
   /* 再生時刻に追いついたマスの変化を盤面に反映 */
   while (tileQueue.length && tileQueue[0].tick <= playTick + 0.5) {
     const u = tileQueue.shift();
+    if (st.tiles[u.idx] !== u.t) onTileChange(u.idx, st.tiles[u.idx], u.t);
     st.tiles[u.idx] = u.t; st.tilesDirty = true;
   }
   if (st.tilesDirty) redrawTiles();
+  /* ミスしたときは画面を少し揺らす */
+  const shaking = now < shakeUntil;
+  ctx.save();
+  if (shaking) ctx.translate(Math.round((Math.random() - 0.5) * 4), Math.round((Math.random() - 0.5) * 4));
   ctx.drawImage(tileLayer, 0, 0);
+  drawGoldGlints(now);
 
   if (frames.length) {
     let b = frames.findIndex(f => f.tick >= playTick);
@@ -479,9 +603,22 @@ function render(now) {
         y = a.py + (e.py - a.py) * alpha;
       }
       drawEntity(e, x * PX_PER_SUB, y * PX_PER_SUB, now);
-      if (e.id === 0) drawHint(x * PX_PER_SUB, y * PX_PER_SUB, now);
+      if (e.id === 0) {
+        drawHint(x * PX_PER_SUB, y * PX_PER_SUB, now);
+        lampX += (x * PX_PER_SUB + TILE / 2 - lampX) * 0.2; lampY += (y * PX_PER_SUB + TILE / 2 - lampY) * 0.2;
+      }
     }
   }
+  drawParticles(dt);
+  if (st.synced && !st.demo) drawLamp();
+  ctx.restore();
+  /* クリアの光 */
+  if (now < flashUntil) {
+    ctx.fillStyle = `rgba(${flashColor},${0.5 * (flashUntil - now) / 450})`;
+    ctx.fillRect(0, 0, W * TILE, H * TILE);
+  }
+  watchGameState(now);
+  music.update();
   updateOverlay(now);
 }
 
@@ -555,39 +692,133 @@ addEventListener('resize', fitBoard);
 /* =====================================================================
  * 効果音（Web Audio の合成音。iOS では最初のタップで有効になる）
  * ===================================================================== */
-let audio = null, soundOn = true;
+let audio = null, soundOn = true, musicOn = true, master = null, sfxBus = null, musicBus = null;
+try { soundOn = localStorage.getItem('burrow.sound') !== '0'; musicOn = localStorage.getItem('burrow.music') !== '0'; } catch (e) { /* 既定のまま */ }
 function ensureAudio() {
-  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; } }
+  if (!audio) {
+    try {
+      audio = new (window.AudioContext || window.webkitAudioContext)();
+      /* 効果音と音楽を別々の音量で混ぜ、最後に軽く圧縮して音割れを防ぐ */
+      const comp = audio.createDynamicsCompressor();
+      comp.threshold.value = -18; comp.ratio.value = 4;
+      master = audio.createGain(); master.gain.value = 0.9;
+      sfxBus = audio.createGain(); sfxBus.gain.value = 1.0;
+      musicBus = audio.createGain(); musicBus.gain.value = 0.55;
+      sfxBus.connect(master); musicBus.connect(master); master.connect(comp).connect(audio.destination);
+    } catch (e) { audio = null; }
+  }
   if (audio && audio.state === 'suspended') audio.resume();
 }
-function tone(freq, dur, { type = 'square', vol = 0.06, to = null, at = 0 } = {}) {
-  if (!audio || !soundOn) return;
+/* 表示は最新のデータより 150ms 遅れているので、効果音もそのぶん遅らせて画面に合わせる */
+const SFX_DELAY = INTERP_DELAY * TICK_MS / 1000;
+function tone(freq, dur, { type = 'square', vol = 0.06, to = null, at = 0, bus = null, attack = 0.004 } = {}) {
+  if (!audio) return;
+  if (!bus && !soundOn) return;
   const t0 = audio.currentTime + at;
   const o = audio.createOscillator(), g = audio.createGain();
   o.type = type; o.frequency.setValueAtTime(freq, t0);
   if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + dur);
-  g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-  o.connect(g).connect(audio.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+  g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(vol, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(bus || sfxBus); o.start(t0); o.stop(t0 + dur + 0.03);
 }
-function noise(dur, vol = 0.08) {
-  if (!audio || !soundOn) return;
-  const n = Math.floor(audio.sampleRate * dur), buf = audio.createBuffer(1, n, audio.sampleRate);
-  const d = buf.getChannelData(0);
-  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+let noiseBuf = null;
+function noise(dur, vol = 0.08, { at = 0, freq = 1800, type = 'lowpass', bus = null } = {}) {
+  if (!audio) return;
+  if (!bus && !soundOn) return;
+  if (!noiseBuf) {
+    noiseBuf = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const t0 = audio.currentTime + at;
   const s = audio.createBufferSource(), g = audio.createGain(), f = audio.createBiquadFilter();
-  f.type = 'lowpass'; f.frequency.value = 1800; g.gain.value = vol;
-  s.buffer = buf; s.connect(f).connect(g).connect(audio.destination); s.start();
+  f.type = type; f.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  s.buffer = noiseBuf; s.connect(f).connect(g).connect(bus || sfxBus); s.start(t0, Math.random() * 0.5); s.stop(t0 + dur + 0.02);
 }
+const midi = n => 440 * Math.pow(2, (n - 69) / 12);
+const sfx = {
+  dig(at) { noise(0.16, 0.12, { at, freq: 900, type: 'bandpass' }); tone(140, 0.12, { type: 'triangle', vol: 0.1, to: 70, at }); },
+  gold(at) { [84, 88, 91, 96].forEach((n, i) => tone(midi(n), 0.09, { type: 'triangle', vol: 0.07, at: at + i * 0.045 })); tone(midi(103), 0.18, { type: 'sine', vol: 0.03, at: at + 0.16 }); },
+  trap(at) { tone(110, 0.18, { type: 'triangle', vol: 0.14, to: 70, at }); tone(520, 0.12, { type: 'square', vol: 0.025, to: 300, at: at + 0.05 }); },
+  kill(at) { tone(600, 0.3, { type: 'sawtooth', vol: 0.045, to: 60, at }); noise(0.25, 0.05, { at, freq: 600 }); },
+  reveal(at) { [72, 76, 79, 84, 88, 91].forEach((n, i) => tone(midi(n), 0.16, { type: 'sine', vol: 0.06, at: at + i * 0.06 })); },
+  death(at) { [76, 75, 74, 73, 64].forEach((n, i) => tone(midi(n), 0.22, { type: 'square', vol: 0.05, at: at + i * 0.14 })); noise(0.4, 0.06, { at, freq: 500 }); },
+  clear(at) { [[72, 0], [76, 0.1], [79, 0.2], [84, 0.3], [79, 0.45], [84, 0.55]].forEach(([n, t]) => { tone(midi(n), 0.16, { vol: 0.06, at: at + t }); tone(midi(n - 12), 0.16, { type: 'triangle', vol: 0.06, at: at + t }); }); tone(midi(88), 0.5, { type: 'triangle', vol: 0.07, at: at + 0.7 }); },
+  record() { [79, 83, 86, 91].forEach((n, i) => tone(midi(n), 0.14, { type: 'triangle', vol: 0.07, at: i * 0.09 })); },
+  over() { [69, 67, 65, 64, 57].forEach((n, i) => tone(midi(n), 0.3, { type: 'triangle', vol: 0.08, at: i * 0.22 })); },
+  rewind() { tone(1200, 0.25, { type: 'sine', vol: 0.05, to: 200 }); tone(200, 0.2, { type: 'sine', vol: 0.05, to: 900, at: 0.25 }); },
+  step(climb) {
+    if (!audio || !soundOn) return;
+    noise(climb ? 0.03 : 0.025, climb ? 0.025 : 0.02, { freq: climb ? 2400 : 1200, type: 'highpass' });
+  },
+};
 function playEvents(ev) {
-  if (ev & EV.DIG) noise(0.12);
-  if (ev & EV.GOLD) { tone(988, 0.07); tone(1480, 0.12, { at: 0.07 }); }
-  if (ev & EV.TRAP) tone(180, 0.15, { type: 'triangle', vol: 0.12, to: 120 });
-  if (ev & EV.KILL) tone(330, 0.25, { type: 'sawtooth', vol: 0.05, to: 80 });
-  if (ev & EV.REVEAL) [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.1, { at: i * 0.08 }));
-  if (ev & EV.DEATH) tone(660, 0.6, { type: 'triangle', vol: 0.1, to: 90 });
-  if (ev & EV.CLEAR) [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, 0.12, { at: i * 0.1, vol: 0.07 }));
+  const at = SFX_DELAY;
+  if (ev & EV.DIG) sfx.dig(at);
+  if (ev & EV.GOLD) sfx.gold(at);
+  if (ev & EV.TRAP) sfx.trap(at);
+  if (ev & EV.KILL) sfx.kill(at);
+  if (ev & EV.REVEAL) sfx.reveal(at);
+  if (ev & EV.DEATH) sfx.death(at);
+  if (ev & EV.CLEAR) sfx.clear(at);
 }
-$('sound').onclick = () => { ensureAudio(); soundOn = !soundOn; $('sound').textContent = soundOn ? '🔊' : '🔈'; };
+
+/*
+ * 音楽（このゲームのオリジナル曲。Web Audio で合成）。8分音符 × 8 = 1小節、4小節で1周。
+ * 金塊を全部取ると「脱出」の速い版に変わる。遊んでいる間だけ鳴らし、止めている間は消す。
+ */
+const SONG = {
+  lead: [69, 72, 76, 72, 74, 76, 79, 76,   81, 79, 76, 74, 72, 74, 76, 0,
+         65, 69, 72, 69, 71, 72, 74, 71,   76, 74, 72, 71, 69, 71, 72, 76],
+  bass: [45, 45, 57, 45, 45, 45, 57, 45,   45, 45, 57, 45, 43, 43, 55, 43,
+         41, 41, 53, 41, 41, 41, 53, 41,   40, 40, 52, 40, 40, 40, 52, 44],
+};
+const music = {
+  step: 0, next: 0, playing: false, escape: false,
+  want() { return musicOn && audio && inputChar && st.synced && !st.paused && !st.demo && GS[st.state] === 'PLAY'; },
+  update() {
+    if (!audio) return;
+    const want = this.want();
+    if (want && !this.playing) { this.playing = true; this.next = audio.currentTime + 0.05; }
+    if (!want && this.playing) this.playing = false;
+    if (!this.playing) return;
+    this.escape = st.gold === 0;
+    const stepDur = (this.escape ? 60 / 168 : 60 / 132) / 2;
+    while (this.next < audio.currentTime + 0.12) {
+      const i = this.step % 32, t = this.next - audio.currentTime;
+      const up = this.escape ? 12 : 0;
+      const ln = SONG.lead[i];
+      if (ln) tone(midi(ln + up), stepDur * 0.9, { type: 'square', vol: 0.028, at: t, bus: musicBus, attack: 0.01 });
+      tone(midi(SONG.bass[i]), stepDur * 0.8, { type: 'triangle', vol: 0.07, at: t, bus: musicBus, attack: 0.005 });
+      if (i % 2 === 1) noise(0.04, this.escape ? 0.03 : 0.018, { at: t, freq: 6000, type: 'highpass', bus: musicBus });
+      if (i % 8 === 0) tone(60, 0.12, { type: 'sine', vol: 0.09, to: 40, at: t, bus: musicBus });
+      this.next += stepDur; this.step++;
+    }
+  },
+};
+
+/* 遊びの状態が変わった瞬間の演出（クリアの花火・ゲームオーバー・新記録） */
+let lastGS = null, lastRecordAt = 0;
+function watchGameState(now) {
+  const gs = GS[st.state];
+  if (gs !== lastGS) {
+    if (gs === 'CLEAR' || gs === 'WON') {
+      flashUntil = now + 450; flashColor = '255,240,200';
+      for (let k = 0; k < 5; k++) setTimeout(() => burst(60 + Math.random() * 328, 30 + Math.random() * 120, 28,
+        ['#ffd23f', '#5fd3f3', '#f28c28', '#b278f0', '#ffffff'], { speed: 2.4, life: 1100, grav: 0.002 }), k * 220);
+    }
+    if (gs === 'OVER' && lastGS) { sfx.over(); flashUntil = now + 450; flashColor = '120,0,0'; }
+    lastGS = gs;
+  }
+  if (newRecordAt && newRecordAt !== lastRecordAt) { lastRecordAt = newRecordAt; sfx.record(); }
+}
+
+function showSound() { $('sound').textContent = soundOn ? '🔊' : '🔈'; $('music').classList.toggle('on', musicOn); }
+$('sound').onclick = () => { ensureAudio(); soundOn = !soundOn; try { localStorage.setItem('burrow.sound', soundOn ? '1' : '0'); } catch (e) { /* 無視 */ } showSound(); };
+$('music').onclick = () => { ensureAudio(); musicOn = !musicOn; try { localStorage.setItem('burrow.music', musicOn ? '1' : '0'); } catch (e) { /* 無視 */ } showSound(); };
+showSound();
 
 /* =====================================================================
  * 送信と操作ボタン
@@ -644,7 +875,7 @@ function spacer(parent) { parent.appendChild(document.createElement('span')); }
   rw.id = 'rewind'; rw.className = 'rewind'; rw.disabled = true;
   rw.addEventListener('pointerdown', e => {
     e.preventDefault(); ensureAudio();
-    if (!rw.disabled) sendCtrl(CTRL_REWIND);
+    if (!rw.disabled) { sfx.rewind(); sendCtrl(CTRL_REWIND); }
   });
   acts.appendChild(rw);
   /* 十字キーは右側。横向き: ボタン | 盤面 | 十字キー。縦向き: 盤面の下に ボタン・十字キー の順 */
@@ -748,7 +979,7 @@ $('connect').onclick = async () => {
 function pauseForBackground() {
   if (buttons) {
     buttons = 0;
-    document.querySelectorAll('button.on').forEach(b => b.classList.remove('on'));
+    document.querySelectorAll('.pad button.on, .acts button.on').forEach(b => b.classList.remove('on'));
     sendInput();
   }
   if (ctrlChar && st.synced && !st.paused) sendCtrl(CTRL_PAUSE, 1);
