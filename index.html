@@ -646,11 +646,11 @@ function spacer(parent) { parent.appendChild(document.createElement('span')); }
     if (!rw.disabled) sendCtrl(CTRL_REWIND);
   });
   acts.appendChild(rw);
-  /* 横向き: 十字キー | 盤面 | ボタン。縦向き: 盤面の下に並べる */
+  /* 十字キーは右側。横向き: ボタン | 盤面 | 十字キー。縦向き: 盤面の下に ボタン・十字キー の順 */
   const place = () => {
     const landscape = matchMedia('(orientation: landscape)').matches;
-    if (landscape) { $('stage').prepend(pad); $('stage').append(acts); }
-    else { $('controls').append(pad, acts); }
+    if (landscape) { $('stage').prepend(acts); $('stage').append(pad); }
+    else { $('controls').append(acts, pad); }
     fitBoard();
   };
   matchMedia('(orientation: landscape)').addEventListener('change', place);
