@@ -42,7 +42,7 @@
                font-size:12px; line-height:1.4; pointer-events:none; }
   #demoBadge b { color:var(--acc); letter-spacing:.15em; animation:blink 1s steps(2) infinite; }
   #demoBadge[hidden] { display:none; }
-  #demo.on { background:var(--acc); color:#1a1a1a; }
+  #demo.on, #endless.on { background:var(--acc); color:#1a1a1a; }
   @keyframes blink { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { #demoBadge b { animation:none; } }
 
@@ -66,6 +66,7 @@
     <select id="levelSel" title="ステージ"></select>
     <button id="newGame">はじめから</button>
     <button id="demo" title="自動操縦のデモ">DEMO</button>
+    <button id="endless" title="PRO CPU が作る面を次々に遊ぶ">∞ 無限</button>
     <button id="mode" title="移動の操作方法">移動: おまかせ</button>
     <button id="sound">🔊</button>
     <span id="msg">未接続</span>
@@ -76,6 +77,7 @@
     <span>LIVES <b id="hLives">-</b></span>
     <span>GOLD <b id="hGold">-</b></span>
     <span id="hRewindBox" hidden>⏪ <b id="hRewind">-</b></span>
+    <span id="hGenBox" hidden title="PRO CPU が作って AI が試し遊びした面の数">作り置き <b id="hGen">-</b></span>
   </div>
 
   <div id="stage">
@@ -103,7 +105,8 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8;
+const GEN_WAITING = 0x80;   /* 次の面ができるのを待っている */
 const REWIND_NONE = 0xFF;   /* 巻き戻しが使えない（デモ中・古いファームウェア） */
 const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
 const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
@@ -197,6 +200,9 @@ function onFrame(ev) {
       st.score = (v[5] | (v[6] << 8) | (v[7] << 16) | (v[8] << 24)) >>> 0; st.paused = v[9];
       st.demo = v.length > 10 ? v[10] : 0;
       st.rewinds = v.length > 11 ? v[11] : REWIND_NONE;
+      st.endless = v.length > 12 ? v[12] : 0;
+      st.genReady = v.length > 13 ? (v[13] & 0x7f) : 0;
+      st.genWait = v.length > 13 ? !!(v[13] & GEN_WAITING) : false;
       updateHud();
       break;
   }
@@ -418,7 +424,11 @@ function render(now) {
 }
 
 function updateHud() {
-  $('hLevel').textContent = (st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-') + (st.demo ? '（デモ）' : '');
+  $('hLevel').textContent = st.endless ? `∞ ${st.endless}` :
+    (st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-') + (st.demo ? '（デモ）' : '');
+  $('endless').classList.toggle('on', !!st.endless || (st.genWait && !st.demo));
+  $('hGenBox').hidden = !st.endless && !st.genWait;
+  $('hGen').textContent = `${st.genReady} 面`;
   $('hScore').textContent = st.score;
   $('hLives').textContent = st.lives;
   $('hGold').textContent = st.gold;
@@ -444,9 +454,10 @@ function updateOverlay(now) {
   if (!inputChar) text = 'R32 に接続してください';
   else if (!st.synced) text = '盤面を受信中…';
   else if (st.demo) text = '';
+  else if (st.genWait && st.paused) text = '面を作っています…<br><small>PRO CPU が面を作り、AI が試し遊びしています</small>';
   else if (st.paused) text = 'PAUSE<br><small>どれかのボタンで再開</small>';
   else if (GS[st.state] === 'DEAD') text = 'MISS!' + rewindHint();
-  else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!';
+  else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!' + (st.genWait ? '<br><small>次の面を作っています…</small>' : '');
   else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>' + rewindHint();
   else if (GS[st.state] === 'WON') text = 'ALL CLEAR!<br><small>START で最初から</small>';
   const showDemo = !!(inputChar && st.synced && st.demo);
@@ -588,6 +599,7 @@ $('mode').onclick = () => {
 showMode();
 
 $('demo').onclick = () => { ensureAudio(); sendCtrl(CTRL_DEMO, st.demo ? 0 : 1); };
+$('endless').onclick = () => { ensureAudio(); sendCtrl(CTRL_ENDLESS, st.endless || st.genWait ? 0 : 1); };
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
 
