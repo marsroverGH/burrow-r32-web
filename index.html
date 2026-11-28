@@ -42,7 +42,7 @@
                font-size:12px; line-height:1.4; pointer-events:none; }
   #demoBadge b { color:var(--acc); letter-spacing:.15em; animation:blink 1s steps(2) infinite; }
   #demoBadge[hidden] { display:none; }
-  #demo.on, #endless.on { background:var(--acc); color:#1a1a1a; }
+  #demo.on, #endless.on, #hint.on { background:var(--acc); color:#1a1a1a; }
   @keyframes blink { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { #demoBadge b { animation:none; } }
 
@@ -68,6 +68,7 @@
     <button id="demo" title="自動操縦のデモ">DEMO</button>
     <button id="endless" title="PRO CPU が作る面を次々に遊ぶ">∞ 無限</button>
     <button id="mode" title="移動の操作方法">移動: おまかせ</button>
+    <button id="hint" title="AI の助言を表示（PRO CPU が計算）">💡 お助け</button>
     <button id="sound">🔊</button>
     <span id="msg">未接続</span>
   </header>
@@ -103,9 +104,9 @@ const INPUT = 'a200b26b-e9a1-4b05-80ed-8764142ec6e4';
 const FRAME = '32c55572-5cfb-4330-8bd5-77a156e55f2a';
 const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
-const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
+const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3, MSG_HINT = 4;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8, CTRL_HINT = 9;
 const GEN_WAITING = 0x80;   /* 次の面ができるのを待っている */
 const REWIND_NONE = 0xFF;   /* 巻き戻しが使えない（デモ中・古いファームウェア） */
 const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
@@ -195,6 +196,10 @@ function onFrame(ev) {
       if (events) playEvents(events);
       break;
     }
+    case MSG_HINT:
+      /* PRO CPU の AI が見た場面への助言（0.4秒ごと） */
+      hint = { at: performance.now(), btn: v[3], danger: v[4], target: v[5] | (v[6] << 8) };
+      break;
     case MSG_STATUS:
       st.state = v[1]; st.level = (v[2] << 24) >> 24; st.lives = v[3]; st.gold = v[4];
       st.score = (v[5] | (v[6] << 8) | (v[7] << 16) | (v[8] << 24)) >>> 0; st.paused = v[9];
@@ -368,6 +373,45 @@ function drawEntity(e, x, y, now) {
   if (e.kind === 0 && e.resv && ((now / 250) | 0) % 2 === 0) drawReservation(e, dx + 6, dy - 3);
 }
 
+/*
+ * お助け表示: 次に取るとよい金塊を水色の輪で囲み、AI ならどう動くかを主人公の横に矢印で、
+ * 危ないときは主人公の頭上に「!」を出す。1.2秒より古い助言は出さない。
+ */
+const HINT_COLOR = '#5fd3f3';
+let hint = null, hintOn = false;
+function drawHint(px, py, now) {
+  if (!hintOn || !hint || st.demo || st.paused || GS[st.state] !== 'PLAY') return;
+  if (performance.now() - hint.at > 1200) return;
+  const pulse = 0.55 + 0.45 * Math.sin(now / 140);
+  ctx.save();
+  if (hint.target !== 0xffff) {
+    const tx = (hint.target % W) * TILE + TILE / 2, ty = Math.floor(hint.target / W) * TILE + TILE / 2;
+    ctx.strokeStyle = HINT_COLOR; ctx.globalAlpha = pulse; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(tx, ty, 9, 0, Math.PI * 2); ctx.stroke();
+  }
+  const cx = Math.round(px) + TILE / 2, cy = Math.round(py) + TILE / 2;
+  ctx.globalAlpha = 0.9; ctx.fillStyle = HINT_COLOR;
+  const tri = (pts) => { ctx.beginPath(); ctx.moveTo(...pts[0]); pts.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.fill(); };
+  const b = hint.btn;
+  if (b & BTN.L) tri([[cx - 15, cy], [cx - 10, cy - 4], [cx - 10, cy + 4]]);
+  else if (b & BTN.R) tri([[cx + 15, cy], [cx + 10, cy - 4], [cx + 10, cy + 4]]);
+  else if (b & BTN.U) tri([[cx, cy - 15], [cx - 4, cy - 10], [cx + 4, cy - 10]]);
+  else if (b & BTN.D) tri([[cx, cy + 15], [cx - 4, cy + 10], [cx + 4, cy + 10]]);
+  else if (b & (BTN.DL | BTN.DR)) {
+    /* 掘る: 掘るレンガ（斜め下）に水色の × */
+    const dx = (b & BTN.DL) ? -TILE : TILE, bx = cx + dx, by = cy + TILE;
+    ctx.strokeStyle = HINT_COLOR; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx - 5, by - 5); ctx.lineTo(bx + 5, by + 5); ctx.moveTo(bx + 5, by - 5); ctx.lineTo(bx - 5, by + 5); ctx.stroke();
+  }
+  if (hint.danger) {
+    ctx.globalAlpha = hint.danger === 2 ? (Math.floor(now / 150) % 2 ? 1 : 0.3) : 0.95;
+    ctx.fillStyle = hint.danger === 2 ? '#ff5050' : '#f2b84b';
+    ctx.font = 'bold 12px -apple-system, system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(hint.danger === 2 ? '!!' : '!', cx, Math.round(py) - 8);
+  }
+  ctx.restore();
+}
+
 /* 予約の矢印（主人公の頭上で点滅） */
 function drawReservation(e, cx, by) {
   ctx.fillStyle = '#f2b84b';
@@ -418,6 +462,7 @@ function render(now) {
         y = a.py + (e.py - a.py) * alpha;
       }
       drawEntity(e, x * PX_PER_SUB, y * PX_PER_SUB, now);
+      if (e.id === 0) drawHint(x * PX_PER_SUB, y * PX_PER_SUB, now);
     }
   }
   updateOverlay(now);
@@ -426,7 +471,7 @@ function render(now) {
 function updateHud() {
   $('hLevel').textContent = st.endless ? `∞ ${st.endless}` :
     (st.level >= 0 ? `${st.level + 1} ${LEVEL_NAMES[st.level] || ''}` : '-') + (st.demo ? '（デモ）' : '');
-  $('endless').classList.toggle('on', !!st.endless || (st.genWait && !st.demo));
+  $('endless').classList.toggle('on', !!st.endless || !!(st.genWait && !st.demo));
   $('hGenBox').hidden = !st.endless && !st.genWait;
   $('hGen').textContent = `${st.genReady} 面`;
   $('hScore').textContent = st.score;
@@ -599,6 +644,15 @@ $('mode').onclick = () => {
 showMode();
 
 $('demo').onclick = () => { ensureAudio(); sendCtrl(CTRL_DEMO, st.demo ? 0 : 1); };
+/* お助け表示（保存しておき、接続したら R32 に伝える） */
+try { hintOn = localStorage.getItem('burrow.hint') === '1'; } catch (e) { /* 保存できない環境では既定のまま */ }
+function showHint() { $('hint').classList.toggle('on', hintOn); }
+$('hint').onclick = () => {
+  hintOn = !hintOn; showHint(); hint = null;
+  try { localStorage.setItem('burrow.hint', hintOn ? '1' : '0'); } catch (e) { /* 無視 */ }
+  sendCtrl(CTRL_HINT, hintOn ? 1 : 0);
+};
+showHint();
 $('endless').onclick = () => { ensureAudio(); sendCtrl(CTRL_ENDLESS, st.endless || st.genWait ? 0 : 1); };
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
@@ -627,6 +681,7 @@ $('connect').onclick = async () => {
     frame.addEventListener('characteristicvaluechanged', onFrame);
     await frame.startNotifications();
     await sendCtrl(CTRL_MOVE_MODE, autoMove ? 1 : 0);   /* 選んでいる操作方法を R32 に伝える */
+    await sendCtrl(CTRL_HINT, hintOn ? 1 : 0);           /* お助け表示の設定も */
     setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
     updateHud();
   } catch (e) {
