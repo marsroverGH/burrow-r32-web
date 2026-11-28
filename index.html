@@ -42,7 +42,7 @@
                font-size:12px; line-height:1.4; pointer-events:none; }
   #demoBadge b { color:var(--acc); letter-spacing:.15em; animation:blink 1s steps(2) infinite; }
   #demoBadge[hidden] { display:none; }
-  #demo.on, #endless.on, #hint.on, #ghost.on { background:var(--acc); color:#1a1a1a; }
+  #demo.on, #endless.on, #hint.on, #ghost.on, #smart.on { background:var(--acc); color:#1a1a1a; }
   @keyframes blink { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { #demoBadge b { animation:none; } }
 
@@ -70,6 +70,7 @@
     <button id="mode" title="移動の操作方法">移動: おまかせ</button>
     <button id="hint" title="AI の助言を表示（PRO CPU が計算）">💡 お助け</button>
     <button id="ghost" title="一番速いクリアの再生（半透明）">👻 ゴースト</button>
+    <button id="smart" title="敵の強さ（かしこい: 先回り・挟み撃ちをする）">敵: ふつう</button>
     <button id="sound">🔊</button>
     <span id="msg">未接続</span>
   </header>
@@ -109,7 +110,7 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3, MSG_HINT = 4;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8, CTRL_HINT = 9, CTRL_GHOST = 10;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7, CTRL_ENDLESS = 8, CTRL_HINT = 9, CTRL_GHOST = 10, CTRL_SMART = 11;
 const GHOST_ID = 6;          /* ゴーストはこの番号のキャラとして届く */
 const GEN_WAITING = 0x80;   /* 次の面ができるのを待っている */
 const REWIND_NONE = 0xFF;   /* 巻き戻しが使えない（デモ中・古いファームウェア） */
@@ -691,6 +692,16 @@ $('ghost').onclick = () => {
   sendCtrl(CTRL_GHOST, ghostOn ? 1 : 0);
 };
 showGhost();
+/* 敵の強さ（既定はふつう。保存しておき、接続したら R32 に伝える） */
+let smartOn = false;
+try { smartOn = localStorage.getItem('burrow.smart') === '1'; } catch (e) { /* 既定のまま */ }
+function showSmart() { $('smart').textContent = smartOn ? '敵: かしこい' : '敵: ふつう'; $('smart').classList.toggle('on', smartOn); }
+$('smart').onclick = () => {
+  smartOn = !smartOn; showSmart();
+  try { localStorage.setItem('burrow.smart', smartOn ? '1' : '0'); } catch (e) { /* 無視 */ }
+  sendCtrl(CTRL_SMART, smartOn ? 1 : 0);
+};
+showSmart();
 $('endless').onclick = () => { ensureAudio(); sendCtrl(CTRL_ENDLESS, st.endless || st.genWait ? 0 : 1); };
 $('levelSel').onchange = () => sendCtrl(CTRL_LEVEL, Number($('levelSel').value));
 $('newGame').onclick = () => sendCtrl(CTRL_NEW_GAME);
@@ -721,6 +732,7 @@ $('connect').onclick = async () => {
     await sendCtrl(CTRL_MOVE_MODE, autoMove ? 1 : 0);   /* 選んでいる操作方法を R32 に伝える */
     await sendCtrl(CTRL_HINT, hintOn ? 1 : 0);           /* お助け表示の設定も */
     await sendCtrl(CTRL_GHOST, ghostOn ? 1 : 0);         /* ゴーストの設定も */
+    await sendCtrl(CTRL_SMART, smartOn ? 1 : 0);         /* 敵の強さも */
     setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
     updateHud();
   } catch (e) {
