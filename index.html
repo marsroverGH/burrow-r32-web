@@ -51,6 +51,8 @@
   .acts { display:grid; grid-template-columns:repeat(2, 66px); gap:8px; align-items:center; flex:none; }
   .acts button { height:66px; border-radius:50%; font-size:13px; }
   .acts .start { height:36px; border-radius:18px; grid-column:span 2; }
+  .acts .rewind { height:36px; border-radius:18px; grid-column:span 2; font-size:13px; }
+  .acts .rewind:disabled { opacity:.35; }
   button.on { background:var(--acc); color:#1a1a1a; }
   #controls { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   #debug { color:var(--dim); font:11px ui-monospace, Menlo, monospace; }
@@ -73,6 +75,7 @@
     <span>SCORE <b id="hScore">0</b></span>
     <span>LIVES <b id="hLives">-</b></span>
     <span>GOLD <b id="hGold">-</b></span>
+    <span id="hRewindBox" hidden>⏪ <b id="hRewind">-</b></span>
   </div>
 
   <div id="stage">
@@ -100,7 +103,8 @@ const CTRL  = '3bff323b-24cb-4c7d-9d0e-34627740b55d';
 const W = 28, H = 16, SUB = 4, TILE = 16, PX_PER_SUB = TILE / SUB;
 const MSG_LEVEL = 1, MSG_FRAME = 2, MSG_STATUS = 3;
 const LEVEL_HDR = 5, TILES_PER_PART = 224, FRAME_HDR = 7;
-const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6;
+const CTRL_NEW_GAME = 1, CTRL_LEVEL = 2, CTRL_PAUSE = 3, CTRL_MOVE_MODE = 5, CTRL_DEMO = 6, CTRL_REWIND = 7;
+const REWIND_NONE = 0xFF;   /* 巻き戻しが使えない（デモ中・古いファームウェア） */
 const RESV = { NONE:0, UP:1, DOWN:2, SIDE:3 };
 const BTN = { L:1, R:2, U:4, D:8, DL:16, DR:32, START:64 };
 const GS = ['PLAY', 'DEAD', 'CLEAR', 'OVER', 'WON'];
@@ -192,6 +196,7 @@ function onFrame(ev) {
       st.state = v[1]; st.level = (v[2] << 24) >> 24; st.lives = v[3]; st.gold = v[4];
       st.score = (v[5] | (v[6] << 8) | (v[7] << 16) | (v[8] << 24)) >>> 0; st.paused = v[9];
       st.demo = v.length > 10 ? v[10] : 0;
+      st.rewinds = v.length > 11 ? v[11] : REWIND_NONE;
       updateHud();
       break;
   }
@@ -417,6 +422,20 @@ function updateHud() {
   $('hScore').textContent = st.score;
   $('hLives').textContent = st.lives;
   $('hGold').textContent = st.gold;
+  const canRewind = st.rewinds !== undefined && st.rewinds !== REWIND_NONE;
+  $('hRewindBox').hidden = !canRewind;
+  if (canRewind) $('hRewind').textContent = st.rewinds;
+  const rw = $('rewind');
+  if (rw) {
+    rw.textContent = canRewind ? `⏪ 巻き戻し（残り ${st.rewinds}）` : '⏪ 巻き戻し';
+    rw.disabled = !canRewind || st.rewinds === 0 || !inputChar;
+  }
+}
+
+/* ミス・ゲームオーバーの表示に添える巻き戻しの案内 */
+function rewindHint() {
+  if (st.rewinds === undefined || st.rewinds === REWIND_NONE || st.rewinds === 0) return '';
+  return `<br><small>⏪ 巻き戻しで少し前から（残り ${st.rewinds}）</small>`;
 }
 
 let overlayText = null;
@@ -426,9 +445,9 @@ function updateOverlay(now) {
   else if (!st.synced) text = '盤面を受信中…';
   else if (st.demo) text = '';
   else if (st.paused) text = 'PAUSE<br><small>どれかのボタンで再開</small>';
-  else if (GS[st.state] === 'DEAD') text = 'MISS!';
+  else if (GS[st.state] === 'DEAD') text = 'MISS!' + rewindHint();
   else if (GS[st.state] === 'CLEAR') text = 'STAGE CLEAR!';
-  else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>';
+  else if (GS[st.state] === 'OVER') text = 'GAME OVER<br><small>START で最初から</small>' + rewindHint();
   else if (GS[st.state] === 'WON') text = 'ALL CLEAR!<br><small>START で最初から</small>';
   const showDemo = !!(inputChar && st.synced && st.demo);
   if ($('demoBadge').hidden === showDemo) { $('demoBadge').hidden = !showDemo; $('demo').classList.toggle('on', showDemo); }
@@ -535,6 +554,14 @@ function spacer(parent) { parent.appendChild(document.createElement('span')); }
   makeButton(acts, '左掘り', BTN.DL);
   makeButton(acts, '右掘り', BTN.DR);
   makeButton(acts, 'START', BTN.START, 'start');
+  /* 巻き戻し: ゲームのボタンではなく命令（CTRL）を送る。2秒以上前に戻って PAUSE になる */
+  const rw = document.createElement('button');
+  rw.id = 'rewind'; rw.className = 'rewind'; rw.disabled = true;
+  rw.addEventListener('pointerdown', e => {
+    e.preventDefault(); ensureAudio();
+    if (!rw.disabled) sendCtrl(CTRL_REWIND);
+  });
+  acts.appendChild(rw);
   /* 横向き: 十字キー | 盤面 | ボタン。縦向き: 盤面の下に並べる */
   const place = () => {
     const landscape = matchMedia('(orientation: landscape)').matches;
@@ -577,6 +604,7 @@ $('connect').onclick = async () => {
     dev.addEventListener('gattserverdisconnected', () => {
       inputChar = ctrlChar = null; st.synced = false; resetTimeline();
       setMsg('切断されました（もう一度「接続」を押してください）', 'ng');
+      updateHud();
     });
     setMsg('接続中…');
     const gatt = await dev.gatt.connect();
@@ -588,6 +616,7 @@ $('connect').onclick = async () => {
     await frame.startNotifications();
     await sendCtrl(CTRL_MOVE_MODE, autoMove ? 1 : 0);   /* 選んでいる操作方法を R32 に伝える */
     setMsg(`接続: ${dev.name || 'R32'}`, 'ok');
+    updateHud();
   } catch (e) {
     setMsg('失敗: ' + e.message, 'ng');
   }
